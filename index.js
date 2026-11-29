@@ -1241,22 +1241,34 @@ function stampBackupKey(fileName, name) {
   return m === null ? rest : m[1] + '-' + String(m[2] === undefined ? 0 : Number(m[2])).padStart(3, '0')
 }
 
+/** COPYFILE_EXCL：目标已存在就报 EEXIST，由文件系统保证「绝不覆盖」（0.134.1）。 */
+const COPY_EXCL = fs.constants !== undefined && typeof fs.constants.COPYFILE_EXCL === 'number' ? fs.constants.COPYFILE_EXCL : 1
+
+/**
+ * 不覆盖地拷一份：先试 names(1)，目标已存在（EEXIST）就换 names(2)、names(3)…；
+ * 别的错误（EACCES、被锁、路径太长）直接抛给上层——以前用 fs.access 预检，任何错误都当「名字可用」，
+ * 会让后面的 copyFile 覆盖掉已有的备份（DSH 侧审读发现，0.134.1 修）。返回最终用的目标路径。
+ */
+async function copyNoOverwrite(from, nameAt) {
+  for (let n = 1; n < 1000; n += 1) {
+    const target = nameAt(n)
+    try {
+      await fs.copyFile(from, target, COPY_EXCL)
+      return target
+    } catch (error) {
+      if (error === null || error === undefined || error.code !== 'EEXIST') throw error
+    }
+  }
+  throw new Error('备份重名太多（≥ 1000）')
+}
+
 /** 拷一份时间戳备份，返回备份文件名。 */
 async function stampBackup(full, now) {
   const dir = path.dirname(full)
   const base = path.basename(full)
   const stamp = backupStamp(now)
-  let name = base + '.bak-' + stamp
-  for (let n = 2; n < 1000; n += 1) {
-    try {
-      await fs.access(path.join(dir, name))
-    } catch (error) {
-      break
-    }
-    name = base + '.bak-' + stamp + '-' + String(n)
-  }
-  await fs.copyFile(full, path.join(dir, name))
-  return name
+  const target = await copyNoOverwrite(full, n => path.join(dir, base + '.bak-' + stamp + (n === 1 ? '' : '-' + String(n))))
+  return path.basename(target)
 }
 
 /** 只留最新 keep 份时间戳备份，更老的挪进 `<dir>/_trash/`（重名加 `.dup-N`），返回挪走的文件名。 */
@@ -1269,16 +1281,11 @@ async function pruneStampBackups(dir, fileName, keep) {
   await fs.mkdir(trash, { recursive: true })
   const moved = []
   for (const name of over) {
-    let target = path.join(trash, name)
-    for (let n = 2; n < 1000; n += 1) {
-      try {
-        await fs.access(target)
-      } catch (error) {
-        break
-      }
-      target = path.join(trash, name + '.dup-' + String(n))
-    }
-    await fs.rename(path.join(dir, name), target)
+    /* 0.134.1：rename 没有「不覆盖」选项，改成「不覆盖地拷进 _trash → 拷成功再移走原位置那份」。
+       移走失败只会多留一份，不会丢；拷失败（非重名）直接抛给上层记日志。 */
+    const from = path.join(dir, name)
+    await copyNoOverwrite(from, n => path.join(trash, name + (n === 1 ? '' : '.dup-' + String(n))))
+    await fs.unlink(from)
     moved.push(name)
   }
   return moved
