@@ -127,7 +127,10 @@ function readBody(req) {
     req.on('data', (chunk) => {
       size += chunk.length
       if (size > MAX_AUDIO_BYTES) {
-        reject(new Error('audio too large'))
+        /* 0.138 · B13：以前抛 'audio too large'，文档路由也会撞上它，回成 500。现在带上错误码，路由统一回 413。 */
+        const error = new Error('内容超过 8 MB 上限')
+        error.code = 'TOO_LARGE'
+        reject(error)
         return
       }
       chunks.push(chunk)
@@ -135,6 +138,22 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks)))
     req.on('error', reject)
   })
+}
+
+/** 0.138：带错误码的内部错误 → 该回的 HTTP 状态（413 太大 / 400 会话 id 或文件名不合法）；不是这几类返回 null。 */
+function httpErrorOf(error) {
+  const code = error === null || error === undefined ? '' : error.code
+  if (code === 'TOO_LARGE') return { status: 413, body: { ok: false, reason: 'too-large', message: '内容超过 8 MB 上限' } }
+  if (code === 'BAD_SID') return { status: 400, body: { ok: false, reason: 'bad-sid', message: '会话 id 里有不允许的字符' } }
+  if (code === 'BAD_NAME') return { status: 400, body: { ok: false, reason: 'bad-file-name', message: '文件名里有不允许的字符' } }
+  return null
+}
+
+/** 造一个带错误码的错误。 */
+function codedError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
 }
 
 /** 统一回一个 JSON，避免各处忘了 setHeader。 */
@@ -252,6 +271,11 @@ function registerTranscribeRoute(ctx) {
           const text = String(await transcribe(speech, audio)).trim()
           sendJson(res, 200, { ok: true, text })
         } catch (error) {
+          const mapped = httpErrorOf(error)
+          if (mapped !== null) {
+            sendJson(res, mapped.status, mapped.body)
+            return
+          }
           const message = error instanceof Error ? error.message : String(error)
           try {
             ctx.logger?.warn?.(`[dsh-annotate] 听写失败：${message}`)
@@ -284,6 +308,9 @@ function docsRoot(config) {
 /** 会话短 id：会话 id 一律 session-xxx，取尾巴 8 位当文件夹名。 */
 function sessionTailOf(sessionId) {
   const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+  /* 0.138 · A9：只接受字母、数字、- 和 _。以前只做截取，sid 是 session-.. 时尾巴就是 ..，目录就走到根目录外面去了。
+     所有用到会话目录的地方都经过这里，所以一处挡住就够；路由把 BAD_SID 回成 400。 */
+  if (raw !== '' && /^[0-9A-Za-z_-]+$/u.test(raw) !== true) throw codedError('BAD_SID', '会话 id 里有不允许的字符')
   const tail = raw.replace(/^session-/u, '').slice(0, 8)
   return tail === '' ? 'nosid' : tail
 }
@@ -312,8 +339,55 @@ async function exists(full) {
     await fs.access(full)
     return true
   } catch (error) {
-    return false
+    /* 0.138 · A16：只有 ENOENT 才算「不存在」；没权限、被锁这些直接抛，别当成名字可用（0.134.1 的同一类）。 */
+    if (error !== null && error !== undefined && error.code === 'ENOENT') return false
+    throw error
   }
+}
+
+/** 0.138 · B14：客户端指定的文件名（不带 .md）能不能用：没有路径分隔符和 Windows 非法字符、不是保留名、不以点或空格结尾。 */
+function fileNameOk(base) {
+  const name = String(base === undefined || base === null ? '' : base)
+  if (name === '' || name === '.' || name === '..') return false
+  /* eslint-disable-next-line no-control-regex */
+  if (/[\\/:*?"<>|\u0000-\u001f]/u.test(name)) return false
+  if (/[. ]$/u.test(name)) return false
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/iu.test(name)) return false
+  return true
+}
+
+/* 0.138 · B7 / A10c：同一个目录（md + _session.json）或同一个表格文件的写操作排队做。
+   以前两个请求同时到会各读各的、后写的盖掉先写的（表格丢一格；_session.json 丢映射）。 */
+const FILE_QUEUES = new Map()
+
+/** 按 key 串行执行 task；返回 task 的结果（或把它的错误抛给调用方），不影响排在后面的。 */
+function withFileLock(key, task) {
+  const k = String(key).toLowerCase()
+  const prev = FILE_QUEUES.get(k) || Promise.resolve()
+  const run = prev.then(() => task())
+  const tail = run.then(() => undefined, () => undefined)
+  FILE_QUEUES.set(k, tail)
+  tail.then(() => {
+    if (FILE_QUEUES.get(k) === tail) FILE_QUEUES.delete(k)
+  })
+  return run
+}
+
+/** 0.138 · A3：磁盘上这份和调用方读到时的还是不是同一份。expect = { mtime?, bytes? }；没给就不查；文件不在也不拦（当新建）。对不上返回现在的 { mtime, bytes }。 */
+async function staleAgainst(full, expect) {
+  const want = expect === null || expect === undefined || typeof expect !== 'object' ? {} : expect
+  const hasMtime = typeof want.mtime === 'number' && Number.isFinite(want.mtime) && want.mtime > 0
+  const hasBytes = typeof want.bytes === 'number' && Number.isFinite(want.bytes) && want.bytes >= 0
+  if (!hasMtime && !hasBytes) return null
+  let stat = null
+  try {
+    stat = await fs.stat(full)
+  } catch (error) {
+    if (error !== null && error !== undefined && error.code === 'ENOENT') return null
+    throw error
+  }
+  if (hasMtime ? Math.abs(stat.mtimeMs - want.mtime) > 1 : stat.size !== want.bytes) return { mtime: stat.mtimeMs, bytes: stat.size }
+  return null
 }
 
 async function readMeta(dir) {
@@ -330,7 +404,8 @@ async function readMeta(dir) {
 
 async function writeMeta(dir, meta) {
   await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, META_NAME), JSON.stringify(meta, null, 2), 'utf8')
+  /* 0.138 · B7：原子写。以前直接 writeFile，写到一半断了这份就是坏 JSON，readMeta 当空的，标题映射全丢。 */
+  await writeFileAtomic(path.join(dir, META_NAME), JSON.stringify(meta, null, 2), 'utf8')
 }
 
 /** 同名文档不覆盖：`标题.md` 占了就 `标题-2.md`。 */
@@ -400,7 +475,14 @@ async function writeMdSafely(full, text) {
   return { bakError }
 }
 
-async function saveDoc(root, sessionId, title, text, fileName, tailHint) {
+async function saveDoc(root, sessionId, title, text, fileName, tailHint, expect) {
+  /* 0.138：同一个会话目录的写排队（md 和 _session.json 是读-改-写）。 */
+  const hintedKey = typeof tailHint === 'string' && /^[0-9a-z]{1,16}$/u.test(tailHint) ? tailHint : ''
+  const lockDir = path.join(root, hintedKey === '' ? sessionTailOf(sessionId) : hintedKey)
+  return withFileLock(lockDir, () => saveDocLocked(root, sessionId, title, text, fileName, tailHint, expect))
+}
+
+async function saveDocLocked(root, sessionId, title, text, fileName, tailHint, expect) {
   /* tailHint：文档是从某个会话目录读来的，就写回那个目录。
      以前只按 sid 落目录，sid 一旦被写串，同一份文档就会在别的会话目录里长出一份副本。 */
   const hinted = typeof tailHint === 'string' && /^[0-9a-z]{1,16}$/u.test(tailHint) ? tailHint : ''
@@ -416,20 +498,27 @@ async function saveDoc(root, sessionId, title, text, fileName, tailHint) {
   const wanted = safeSegment(title, 40) || safeSegment(titleFromText(text), 40) || '未命名文档'
   let file = typeof meta.files[wanted] === 'string' ? meta.files[wanted] : ''
   /* 客户端知道这份文档叫什么（`fileName`）：同名/无标题的两份文档按 title 路由会写错文件，
-     所以指定了就优先用它（仍然过一遍非法字符与路径穿越检查）。 */
+     所以指定了就优先用它。0.138 · B14：不合法的文件名直接拒绝（400），不再悄悄退回按标题找。 */
   const asked = typeof fileName === 'string' ? fileName.replace(/\.md$/iu, '').trim() : ''
-  const askedOk = asked !== '' && asked.indexOf('/') < 0 && asked.indexOf('\\') < 0 && asked.indexOf('..') < 0
-  if (askedOk) {
+  if (asked !== '' && fileNameOk(asked) !== true) throw codedError('BAD_NAME', '文件名里有不允许的字符')
+  if (asked !== '') {
     file = asked
-    meta.files[wanted] = file
   } else if (file === '' || (await exists(path.join(dir, file + '.md'))) !== true) {
     file = await pickName(dir, wanted)
-    meta.files[wanted] = file
   }
+  const full = path.join(dir, file + '.md')
+  /* 0.138 · A3：调用方带了它读到这份时的 mtime / 字节数，磁盘上已经不是那一份了就不写（路由回 409）。 */
+  const stale = await staleAgainst(full, expect)
+  if (stale !== null) return { conflict: true, dir, file: file + '.md', title: wanted, full, mtime: stale.mtime, bytes: stale.bytes }
+  /* 0.138 · A8：这个标题挪到映射表最后——清单按「最后写入的那个标题」报这份文件。 */
+  delete meta.files[wanted]
+  meta.files[wanted] = file
   const written = await writeMdSafely(path.join(dir, file + '.md'), text)
   meta.at = Date.now()
   await writeMeta(dir, meta)
-  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md'), bakError: written.bakError }
+  let mtime = 0
+  try { mtime = (await fs.stat(full)).mtimeMs } catch (error) { mtime = 0 }
+  return { dir, file: file + '.md', title: wanted, full, bakError: written.bakError, mtime }
 }
 
 /** 旧版平铺文件（`<会话尾8位>-<哈希>.md`）搬进新结构；只在读的时候顺手做一次。
@@ -501,11 +590,22 @@ async function listSessionDocs(root, sessionId, opts) {
     }
     if (name.endsWith('.md') !== true) continue
     const full = path.join(dir, name)
-    const stat = await fs.stat(full)
+    /* 0.138 · A15：文件在列目录和 stat 之间被挪走时跳过这一份，不要让整张清单回 500。 */
+    let stat = null
+    try {
+      stat = await fs.stat(full)
+    } catch (error) {
+      continue
+    }
+    if (stat.isFile() !== true) continue
     const file = name.slice(0, -3)
-    const titleEntry = Object.entries(meta.files).find(pair => pair[1] === file)
+    /* 0.138 · A8：同一个文件换过标题时有好几个键指着它，取最后写入的那个（saveDoc 每次把标题挪到最后）。 */
+    let titleKey
+    for (const pair of Object.entries(meta.files)) {
+      if (pair[1] === file) titleKey = pair[0]
+    }
     items.push({
-      title: titleEntry === undefined ? file : titleEntry[0],
+      title: titleKey === undefined ? file : titleKey,
       file: name,
       bytes: stat.size,
       mtime: stat.mtimeMs,
@@ -1104,15 +1204,18 @@ async function readSessionFile(root, sessionId, rawPath) {
     }
     return { status: 200, body: { ok: true, ...head, text: parsed.text, caps: capsOf(kind), meta: kind === 'docx' ? { paragraphs: parsed.paragraphs } : { slides: parsed.slides } } }
   }
-  const text = await fs.readFile(resolved.full, 'utf8')
+  const rawBytes = await fs.readFile(resolved.full)
+  const text = rawBytes.toString('utf8')
+  /* 0.138 · A10a：不是 UTF-8（比如 Excel 存的 GBK）时带一个标记，客户端据此说明「只读」；写回路由也会拒绝。 */
+  const encoding = isUtf8(rawBytes) ? {} : { encoding: 'not-utf8' }
   if (kind === 'csv') {
     const parsed = parseCsv(text, TABLE_MAX_ROWS, TABLE_MAX_COLS)
     return {
       status: 200,
-      body: { ok: true, ...head, model: { type: 'table', rows: parsed.rows }, caps: { ...capsOf(kind), truncated: parsed.truncated } },
+      body: { ok: true, ...head, ...encoding, model: { type: 'table', rows: parsed.rows }, caps: { ...capsOf(kind), truncated: parsed.truncated } },
     }
   }
-  return { status: 200, body: { ok: true, ...head, text, caps: capsOf(kind) } }
+  return { status: 200, body: { ok: true, ...head, ...encoding, text, caps: capsOf(kind) } }
 }
 
 /**
@@ -1255,20 +1358,92 @@ function setCellInSheetXml(xml, ref, value) {
   return { ok: true, xml: xml.slice(0, hit.index) + next + xml.slice(hit.index + hit[0].length) }
 }
 
-/** csv 里改一个格子：其余内容按原样保留（引号、换行、行尾、BOM）。 */
+/** 这段字节是不是合法的 UTF-8（0.138 · A10a：GBK 的 csv 按 utf8 读会把中文读成 U+FFFD，写回就把它们永久写坏）。 */
+function isUtf8(buf) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf)
+    return true
+  } catch (error) {
+    return false
+  }
+}
+
+/**
+ * csv 的每一行、每一格在原文里的位置（不解码，只记下标）。判定规则照抄 parseCsv：引号只在格子开头才算包裹。
+ * 返回 [{ fields: [{ start, end }], eolStart, eolEnd }]。
+ */
+function csvFieldSpans(body) {
+  const rows = []
+  let row = []
+  let start = 0
+  let i = 0
+  let quoted = false
+  let length = 0
+  const endField = (end) => {
+    row.push({ start, end })
+    length = 0
+  }
+  while (i < body.length) {
+    const ch = body[i]
+    if (quoted) {
+      if (ch === '"') {
+        if (body[i + 1] === '"') { length += 1; i += 2; continue }
+        quoted = false
+        i += 1
+        continue
+      }
+      length += 1
+      i += 1
+      continue
+    }
+    if (ch === '"' && length === 0) { quoted = true; i += 1; continue }
+    if (ch === ',') { endField(i); start = i + 1; i += 1; continue }
+    if (ch === '\r' || ch === '\n') {
+      endField(i)
+      const eolStart = i
+      if (ch === '\r' && body[i + 1] === '\n') i += 1
+      i += 1
+      rows.push({ fields: row, eolStart, eolEnd: i })
+      row = []
+      start = i
+      continue
+    }
+    length += 1
+    i += 1
+  }
+  if (length > 0 || row.length > 0 || quoted) {
+    endField(body.length)
+    rows.push({ fields: row, eolStart: body.length, eolEnd: body.length })
+  }
+  return rows
+}
+
+/**
+ * csv 里改一个格子。0.138 · A10b：**只换目标格那一段**，其余字节（别的格子的引号、行尾、BOM、末尾有没有换行）原样不动。
+ * 以前是整份解析再重排：别的格子多余的引号会被去掉、末尾会多一个换行。
+ * 目标格超出现有行 / 列时才补逗号或补行（那是新增内容，没有「原样」可言）。
+ */
 function setCellInCsv(text, row, col, value) {
   const bom = text.charCodeAt(0) === 0xFEFF
   const body = bom ? text.slice(1) : text
   const eol = body.indexOf('\r\n') >= 0 ? '\r\n' : '\n'
-  const rows = parseCsv(body, 1000000, 1000).rows
-  while (rows.length <= row) rows.push([])
-  while (rows[row].length <= col) rows[row].push('')
-  rows[row][col] = String(value === undefined || value === null ? '' : value)
-  const quote = (cell) => {
-    const one = String(cell === undefined || cell === null ? '' : cell)
-    return /[",\r\n]/u.test(one) ? '"' + one.replace(/"/gu, '""') + '"' : one
+  const one = String(value === undefined || value === null ? '' : value)
+  const cell = /[",\r\n]/u.test(one) ? '"' + one.replace(/"/gu, '""') + '"' : one
+  const rows = csvFieldSpans(body)
+  let out = ''
+  if (row < rows.length) {
+    const line = rows[row]
+    if (col < line.fields.length) {
+      const field = line.fields[col]
+      out = body.slice(0, field.start) + cell + body.slice(field.end)
+    } else {
+      out = body.slice(0, line.eolStart) + ','.repeat(col - line.fields.length + 1) + cell + body.slice(line.eolStart)
+    }
+  } else {
+    let head = body
+    if (head !== '' && /[\r\n]$/u.test(head) !== true) head += eol
+    out = head + eol.repeat(row - rows.length) + ','.repeat(col) + cell + eol
   }
-  const out = rows.map(line => line.map(quote).join(',')).join(eol) + eol
   return (bom ? '\uFEFF' : '') + out
 }
 
@@ -1357,6 +1532,14 @@ async function pruneStampBackups(dir, fileName, keep) {
  * @returns {Promise<{status: number, body: object}>}
  */
 async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value, expectMtime) {
+  /* 0.138 · A10c：同一个文件的写回排队。以前两个请求同时到，各读各的原文、后写的盖掉先写的，丢一格还都回 ok。
+     排队以后第二个请求带的 mtime 已经过期，会按原有规则回 409 stale。 */
+  const resolved = resolveSessionFile(root, sessionId, rawPath)
+  if (resolved.ok !== true) return { status: resolved.status, body: { ok: false, reason: resolved.reason } }
+  return withFileLock(resolved.full, () => writeSessionCellLocked(root, sessionId, rawPath, sheet, row, col, value, expectMtime))
+}
+
+async function writeSessionCellLocked(root, sessionId, rawPath, sheet, row, col, value, expectMtime) {
   const resolved = resolveSessionFile(root, sessionId, rawPath)
   if (resolved.ok !== true) return { status: resolved.status, body: { ok: false, reason: resolved.reason } }
   const kind = fileKindOf(resolved.name)
@@ -1369,6 +1552,10 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
   }
   if (typeof expectMtime === 'number' && Number.isFinite(expectMtime) && Math.abs(stat.mtimeMs - expectMtime) > 1) {
     return { status: 409, body: { ok: false, reason: 'stale' } }
+  }
+  /* 0.138 · A10a：不是 UTF-8 的 csv 不写（在留 .bak 之前就拒绝，什么都不动）。 */
+  if (kind === 'csv' && isUtf8(await fs.readFile(resolved.full)) !== true) {
+    return { status: 415, body: { ok: false, reason: 'bad-encoding' } }
   }
   /* 0.134.2：`.bak` 只能被创建、不能被覆盖——COPYFILE_EXCL，EEXIST = 已经有了、跳过。
      以前先 fs.access 预检，任何错误都当「不存在」再 copyFile（默认覆盖），没权限 / 被锁时会盖掉这份最早的原件。
@@ -1694,6 +1881,11 @@ function registerFileRoute(ctx, config) {
           }
           sendJson(res, 404, { ok: false, reason: 'not-found' })
         } catch (error) {
+          const mapped = httpErrorOf(error)
+          if (mapped !== null) {
+            sendJson(res, mapped.status, mapped.body)
+            return
+          }
           const message = error instanceof Error ? error.message : String(error)
           try {
             ctx.logger?.warn?.(`[dsh-annotate] 读文件失败：${message}`)
@@ -1728,7 +1920,12 @@ async function listAll(root, ctx) {
     }
     if (stat.isDirectory() !== true) continue
     const meta = await readMeta(full)
-    const docs = await listSessionDocs(root, meta.sid === undefined ? '' : meta.sid)
+    let docs = []
+    try {
+      docs = await listSessionDocs(root, meta.sid === undefined ? '' : meta.sid)
+    } catch (error) {
+      docs = []
+    }
     let present = null
     if (sessions !== null && typeof sessions.get === 'function') {
       try {
@@ -1794,18 +1991,9 @@ async function importSessionFile(root, sessionId, rawPath) {
   const base = path.basename(source)
   const title = base.replace(/\.[^.]+$/u, '')
   const ext = base.slice(title.length)
-  let file = base
-  for (let n = 2; n <= 99; n += 1) {
-    let exists = true
-    try {
-      await fs.access(path.join(docsDir, file))
-    } catch (error) {
-      exists = false
-    }
-    if (exists !== true) break
-    file = title + ' (' + String(n) + ')' + ext
-  }
-  await fs.copyFile(source, path.join(docsDir, file))
+  /* 0.138 · A16：不覆盖地拷（COPYFILE_EXCL），重名就换下一个名字；别的错误直接抛。以前是先 fs.access 再默认覆盖地拷。 */
+  const landed = await copyNoOverwrite(source, n => path.join(docsDir, n === 1 ? base : title + ' (' + String(n) + ')' + ext))
+  const file = path.basename(landed)
   return { status: 200, body: { ok: true, file, copied: true, bytes: stat.size } }
 }
 
@@ -1847,20 +2035,13 @@ async function rescueDocs(root, sessionId) {
     for (const name of names) {
       if (name.endsWith('.md') !== true) continue
       const target = path.join(dir, name)
-      let exists = true
+      /* 0.138 · A16：COPYFILE_EXCL，本会话已有同名的就跳过（EEXIST），绝不覆盖；别的错误记成失败，不影响其它。 */
       try {
-        await fs.access(target)
-      } catch (error) {
-        exists = false
-      }
-      if (exists) {
-        skipped.push(name)
-        continue
-      }
-      try {
-        await fs.copyFile(path.join(from, name), target)
+        await fs.copyFile(path.join(from, name), target, COPY_EXCL)
         copied.push(name)
-      } catch (error) { /* 单个失败不影响其它 */ }
+      } catch (error) {
+        if (error !== null && error !== undefined && error.code === 'EEXIST') skipped.push(name)
+      }
     }
   }
   return { status: 200, body: { ok: true, sid: sessionId, copied: copied.length, skipped: skipped.length } }
@@ -1906,12 +2087,15 @@ async function snapshotDocs(root, sessionId) {
   try {
     await fs.access(target)
     return
-  } catch (error) { /* 今天还没备过 */ }
+  } catch (error) {
+    /* 0.138 · A16：只有 ENOENT 才是「今天还没备过」；别的错误就不备了，免得盖掉已有的快照。 */
+    if (error === null || error === undefined || error.code !== 'ENOENT') return
+  }
   try {
     await fs.mkdir(target, { recursive: true })
     for (const name of names) {
       try {
-        await fs.copyFile(path.join(dir, name), path.join(target, name))
+        await fs.copyFile(path.join(dir, name), path.join(target, name), COPY_EXCL)
       } catch (error) { /* 单个失败不影响其它 */ }
     }
     /* 只留最近 7 份备份；更早的挪进 _trash（0.136.1 起不删）。 */
@@ -2120,19 +2304,30 @@ function registerDocRoute(ctx, config) {
               sendJson(res, 409, { ok: false, reason: 'cross-session', sid, tail: tailHint })
               return
             }
-            const saved = await saveDoc(root, sid, title, text, payload === null || typeof payload !== 'object' ? '' : payload.fileName, tailHint)
+            /* 0.138 · A3：客户端带上它读到这份时的 mtime / bytes；磁盘上已经变了就不写，回 409。 */
+            const expect = payload === null || typeof payload !== 'object' ? {} : { mtime: payload.mtime, bytes: payload.bytes }
+            const saved = await saveDoc(root, sid, title, text, payload === null || typeof payload !== 'object' ? '' : payload.fileName, tailHint, expect)
+            if (saved.conflict === true) {
+              sendJson(res, 409, { ok: false, reason: 'stale', sid, title: saved.title, file: saved.file, mtime: saved.mtime, bytes: saved.bytes })
+              return
+            }
             /* 0.136.1：.md.bak 没建成不拦写盘，只记一行日志。 */
             if (typeof saved.bakError === 'string' && saved.bakError !== '') {
               try {
                 ctx.logger?.warn?.(`[dsh-annotate] .md.bak 原件备份失败（写盘照常）：${saved.bakError}`)
               } catch (logError) { /* 忽略 */ }
             }
-            sendJson(res, 200, { ok: true, sid, title: saved.title, file: saved.file, path: saved.full, bytes: Buffer.byteLength(text) })
+            sendJson(res, 200, { ok: true, sid, title: saved.title, file: saved.file, path: saved.full, bytes: Buffer.byteLength(text), mtime: saved.mtime })
             return
           }
 
           sendJson(res, 404, { ok: false, reason: 'not-found' })
         } catch (error) {
+          const mapped = httpErrorOf(error)
+          if (mapped !== null) {
+            sendJson(res, mapped.status, mapped.body)
+            return
+          }
           const message = error instanceof Error ? error.message : String(error)
           try {
             ctx.logger?.warn?.(`[dsh-annotate] 文档存储失败：${message}`)
@@ -2173,31 +2368,69 @@ function docSchema(fields, required) {
 /** 统一的文本结果。 */
 const DOC_VALUE_SCHEMA = docSchema({ summary: { type: 'string' }, text: { type: 'string' } }, ['summary'])
 
-/** 读当前会话最新一份文档；没有就返回 null。 */
+/**
+ * 读当前会话的一份文档。没有任何文档 → null。
+ * 0.138 · A8：**指定了标题却找不到 → 返回 { notFound, wanted, titles }**，不再退回最新一份
+ * （以前标题差一个空格就改到另一份文档上）。标题先按 _session.json 的映射找，再按清单上的标题、文件名找。
+ */
 async function currentDoc(config, sessionId, title) {
   const root = docsRoot(config)
   await migrateLegacy(root, sessionId)
   const items = await listSessionDocs(root, sessionId)
   if (items.length === 0) return null
   const wanted = safeSegment(title, 40)
-  const hit = wanted === '' ? items[0] : (items.find(item => item.title === wanted) ?? items[0])
+  let hit = items[0]
+  if (wanted !== '') {
+    const meta = await readMeta(path.join(root, sessionTailOf(sessionId)))
+    const mapped = typeof meta.files[wanted] === 'string' && meta.files[wanted] !== '' ? meta.files[wanted] + '.md' : ''
+    hit = items.find(item => item.file === mapped) ?? items.find(item => item.title === wanted) ?? items.find(item => item.file === wanted + '.md')
+    if (hit === undefined) return { notFound: true, wanted, titles: items.map(item => item.title) }
+  }
   const full = path.join(root, sessionTailOf(sessionId), hit.file)
   const text = await fs.readFile(full, 'utf8')
   return { title: hit.title, file: hit.file, text, full }
 }
 
-/** 写回指定标题（或最新一份）的文档。 */
-async function writeDoc(config, sessionId, title, text) {
+/** 「找不到这个标题」时回给模型的那句话：把现有标题列出来，让它挑对的再试。 */
+function titlesHint(found) {
+  const list = Array.isArray(found.titles) ? found.titles.slice(0, 20) : []
+  return '没有标题是「' + String(found.wanted) + '」的文档，什么都没改。现有文档：' + list.map(one => '「' + String(one) + '」').join('、') + '。请用其中一个标题再试，或省略 title 指最新一份。'
+}
+
+/**
+ * 写一份文档。0.138 · A7：
+ * - opts.fileName（currentDoc 读的就是它）：**直接写这个文件**，不再按标题查映射——以前映射里没有它（导入的、别的会话捞来的、
+ *   手工放进去的 md）就会另存成「名-2.md」，原文件不动；
+ * - opts.create：新建一份（走 saveDoc，重名加 -2）；
+ * - 两个都没有：抛错，不许悄悄另存。
+ */
+async function writeDoc(config, sessionId, title, text, opts) {
   const root = docsRoot(config)
-  const meta = await readMeta(path.join(root, sessionTailOf(sessionId)))
-  const wanted = safeSegment(title, 40) || titleFromText(text) || '未命名文档'
-  const file = typeof meta.files[wanted] === 'string' && meta.files[wanted] !== '' ? meta.files[wanted] : ''
-  if (file === '') return saveDoc(root, sessionId, wanted, text)
   const dir = path.join(root, sessionTailOf(sessionId))
-  const written = await writeMdSafely(path.join(dir, file + '.md'), text)
-  meta.at = Date.now()
-  await writeMeta(dir, meta)
-  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md'), bakError: written.bakError }
+  const options = opts === null || opts === undefined || typeof opts !== 'object' ? {} : opts
+  const fileName = typeof options.fileName === 'string' ? options.fileName : ''
+  if (fileName !== '') {
+    const base = fileName.replace(/\.md$/iu, '')
+    if (fileNameOk(base) !== true) throw codedError('BAD_NAME', '文件名里有不允许的字符')
+    return withFileLock(dir, async () => {
+      const meta = await readMeta(dir)
+      const full = path.join(dir, base + '.md')
+      const written = await writeMdSafely(full, text)
+      /* 这个文件还没有任何标题指着它：补一条，之后清单和按标题查找都认得它。 */
+      if (Object.values(meta.files).indexOf(base) < 0) {
+        const key = safeSegment(title, 40)
+        meta.files[key !== '' && meta.files[key] === undefined ? key : base] = base
+      }
+      if (typeof meta.sid !== 'string' || meta.sid === '') meta.sid = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+      meta.at = Date.now()
+      await writeMeta(dir, meta)
+      return { dir, file: base + '.md', title: safeSegment(title, 40) || base, full, bakError: written.bakError }
+    })
+  }
+  if (options.create === true) {
+    return saveDoc(root, sessionId, safeSegment(title, 40) || titleFromText(text) || '未命名文档', text)
+  }
+  throw new Error('writeDoc：既没有指定文件，也不是新建')
 }
 
 /** 文本锚点替换：唯一才改；重复或找不到都拒绝（和 .lab 的可行性验证同一套规则）。 */
@@ -2236,6 +2469,7 @@ function registerDocTools(ctx, config) {
         if (sessionId === '') return { summary: '拿不到当前会话，没法定位文档。' }
         const doc = await currentDoc(config, sessionId, args?.title)
         if (doc === null) return { summary: '这个会话还没有落盘的文档。' }
+        if (doc.notFound === true) return { summary: titlesHint(doc) }
         return { summary: `文档「${doc.title}」共 ${doc.text.length} 字符：\n\n${doc.text}`, text: doc.text }
       },
     }), 'annotate: doc_read')
@@ -2260,9 +2494,10 @@ function registerDocTools(ctx, config) {
         if (sessionId === '') return { summary: '拿不到当前会话，没法定位文档。' }
         const doc = await currentDoc(config, sessionId, args?.title)
         if (doc === null) return { summary: '这个会话还没有落盘的文档，先用 doc_append 建一份。' }
+        if (doc.notFound === true) return { summary: titlesHint(doc) }
         const replaced = replaceByAnchor(doc.text, args?.anchor, String(args?.text === undefined ? '' : args.text))
         if (replaced.ok !== true) return { summary: `没改：${replaced.reason}` }
-        const saved = await writeDoc(config, sessionId, doc.title, replaced.text)
+        const saved = await writeDoc(config, sessionId, doc.title, replaced.text, { fileName: doc.file })
         return { summary: `已替换「${doc.title}」里的一段（${doc.text.length} → ${replaced.text.length} 字符），落盘于 ${saved.file}。` + (saved.bakError ? `（.md.bak 原件备份没建成：${saved.bakError}）` : ''), text: replaced.text }
       },
     }), 'annotate: doc_replace')
@@ -2293,12 +2528,14 @@ function registerDocTools(ctx, config) {
            以前 currentDoc 在找不到标题时会退回「最新一份」，于是把旧文档整篇抄进新标题的文件，
            同一个文件里越滚越长（2026-11-27 实测：一份 28KB 的 .md 里叠了 5 篇文档）。 */
         const asked = args?.title === undefined || args.title === null ? '' : String(args.title).trim()
-        const doc = await currentDoc(config, sessionId, asked === '' ? undefined : asked)
-        const resolvedTitle = doc === null ? '' : String(doc.title)
-        const isNew = doc === null || (asked !== '' && resolvedTitle !== safeSegment(asked, 40))
+        /* 0.138：currentDoc 找不到指定标题时自己会说（notFound），不用再比对标题猜是不是新建。 */
+        const found = await currentDoc(config, sessionId, asked === '' ? undefined : asked)
+        const doc = found === null || found.notFound === true ? null : found
+        const isNew = doc === null
         const next = isNew === true ? piece : (doc.text.replace(/\s*$/u, '') + '\n\n' + piece)
-        const title = asked !== '' && isNew === true ? asked : (doc === null ? '' : doc.title)
-        const saved = await writeDoc(config, sessionId, title, next)
+        const saved = isNew === true
+          ? await writeDoc(config, sessionId, asked, next, { create: true })
+          : await writeDoc(config, sessionId, doc.title, next, { fileName: doc.file })
         return { summary: `已写入「${saved.title}」（现在 ${next.length} 字符），落盘于 ${saved.file}。` + (saved.bakError ? `（.md.bak 原件备份没建成：${saved.bakError}）` : ''), text: next }
       },
     }), 'annotate: doc_append')

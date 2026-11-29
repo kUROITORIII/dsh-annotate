@@ -2120,26 +2120,87 @@ window.__ModuleLoader__.load({
       if (docFileTimer !== undefined) window.clearTimeout(docFileTimer)
       docFileTimer = window.setTimeout(() => {
         docFileTimer = undefined
-        try {
-          void fetch('/annotate-doc', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              sid, title, text,
-              /* 把这份文档的文件名一起带上：同名/无标题的两份按 title 路由会写错文件（0.101）。 */
-              fileName: typeof doc.fileName === 'string' ? doc.fileName : '',
-              /* 从某个会话目录读来的文档，写回那个目录：只按 sid 落盘的话，sid 一旦写串就会
-                 在别的会话目录里长出副本（2026-11-27 实测同一份文档出现在 3 个目录）。 */
-              tail: (function () {
-                const k = typeof doc.key === 'string' ? doc.key : ''
-                if (k.indexOf('file:') !== 0) return ''
-                const at = k.indexOf('/', 5)
-                return at > 5 ? k.slice(5, at) : ''
-              })(),
-            }),
-          }).catch(() => {})
-        } catch (error) { /* 落盘失败不影响主流程 */ }
+        void writeDocFile(doc, sig, 0)
       }, 600)
+    }
+
+    /** 0.138 · A3：这份文档对应的磁盘文件，客户端最后一次确知的 mtime（读进面板时的，或自己上一次写成功后宿主回的），取较新的；都没有回 0。 */
+    function docExpectMtime(doc, wrote) {
+      const read = doc !== null && doc !== undefined && typeof doc.fileMtime === 'number' && Number.isFinite(doc.fileMtime) ? doc.fileMtime : 0
+      const mine = typeof wrote === 'number' && Number.isFinite(wrote) ? wrote : 0
+      return Math.max(read, mine, 0)
+    }
+
+    /** 0.138 · A3：一次写盘请求的结果归类（纯函数）。ok / stale（磁盘上已经不是我读到的那份）/ fail（其它，带原因）。 */
+    function docWriteVerdict(status, data) {
+      if (data !== null && data !== undefined && data.ok === true) return { kind: 'ok', reason: '' }
+      const reason = data !== null && data !== undefined && typeof data.reason === 'string' && data.reason !== '' ? data.reason : (status === 0 ? '连不上宿主' : 'HTTP ' + String(status))
+      if (status === 409 && reason === 'stale') return { kind: 'stale', reason }
+      return { kind: 'fail', reason }
+    }
+
+    /** 0.138 · A3：写盘失败时给用户的一句话。 */
+    function docWriteHint(verdict) {
+      if (verdict.kind === 'stale') return '没写进磁盘：这份文件在别处被改过了（比如 AI 刚用工具改过），硬写会盖掉那边的改动。面板里你的改动还在；先在文档清单里重新点开这一份，看过最新内容再改'
+      return '没写进磁盘（' + String(verdict.reason) + '）。面板里的改动还在，下次再改一个字会重新保存'
+    }
+
+    /**
+     * 0.138 · A3：真正发写盘请求。以前是「发出去就不管」：不看响应、失败不提示、同样的内容不会再试。
+     * 现在：带上读到这份时的 mtime（宿主比对不上回 409，不覆盖）；写成功记下新的 mtime；
+     * 失败就把指纹清掉（允许重试），普通失败隔 4 秒自动再试两次，还不行就在面板上说一声。
+     */
+    async function writeDocFile(doc, sig, attempt) {
+      const sid = doc.sid
+      const stampKey = sid + '|' + String(doc.key === undefined ? '' : doc.key)
+      const expect = docExpectMtime(doc, runtime.docWrote === undefined ? 0 : runtime.docWrote[stampKey])
+      let status = 0
+      let data = null
+      try {
+        const response = await fetch('/annotate-doc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sid, title: typeof doc.title === 'string' ? doc.title : '', text: doc.source,
+            /* 把这份文档的文件名一起带上：同名/无标题的两份按 title 路由会写错文件（0.101）。 */
+            fileName: typeof doc.fileName === 'string' ? doc.fileName : '',
+            /* 从某个会话目录读来的文档，写回那个目录：只按 sid 落盘的话，sid 一旦写串就会
+               在别的会话目录里长出副本（2026-11-27 实测同一份文档出现在 3 个目录）。 */
+            tail: (function () {
+              const k = typeof doc.key === 'string' ? doc.key : ''
+              if (k.indexOf('file:') !== 0) return ''
+              const at = k.indexOf('/', 5)
+              return at > 5 ? k.slice(5, at) : ''
+            })(),
+            ...(expect > 0 ? { mtime: expect } : {}),
+          }),
+        })
+        status = response.status
+        data = await response.json()
+      } catch (error) {
+        data = null
+      }
+      const verdict = docWriteVerdict(status, data)
+      if (verdict.kind === 'ok') {
+        if (typeof data.mtime === 'number' && data.mtime > 0) {
+          if (runtime.docWrote === undefined) runtime.docWrote = {}
+          runtime.docWrote[stampKey] = data.mtime
+        }
+        return
+      }
+      /* 没写成：指纹清掉，同样的内容下次还能再试。 */
+      if (docFileSig === sig) docFileSig = ''
+      if (verdict.kind === 'fail' && attempt < 2) {
+        window.setTimeout(() => {
+          /* 这 4 秒里又有新的写盘排上了（指纹被别的内容占了）就不重试这份旧的。 */
+          if (docFileSig !== '') return
+          docFileSig = sig
+          void writeDocFile(doc, sig, attempt + 1)
+        }, 4000)
+        return
+      }
+      try { logLine('写盘失败 [' + sessionTail(sid) + '] ' + verdict.kind + ' ' + String(verdict.reason)) } catch (error) { /* 忽略 */ }
+      commit({ reanchorHint: docWriteHint(verdict) })
     }
 
     /** 从磁盘读回本会话最新那份；找不到就返回 null。 */
@@ -2158,6 +2219,8 @@ window.__ModuleLoader__.load({
              在别的会话目录里反复长副本（2026-11-27 实测：重启后 9 秒又写回）。 */
           fileName: String(one.file === undefined ? '' : one.file),
           title: typeof one.title === 'string' ? one.title : '',
+          /* 0.138 · A3：读到的是磁盘上哪一版（写回时带给宿主比对）。 */
+          fileMtime: typeof one.mtime === 'number' ? one.mtime : 0,
           source: one.text,
           blocks,
           baseCount: blocks.length,
@@ -2275,6 +2338,8 @@ window.__ModuleLoader__.load({
         if (one.reason === 'parse-failed') doc.parseFailed = true
         return doc
       }
+      /* 0.138 · A10a：宿主说这份不是 UTF-8（比如 Excel 存的 GBK）：能看（可能是乱码），不许写回。 */
+      if (one.encoding === 'not-utf8') doc.badEncoding = true
       const cleanRows = rows => (Array.isArray(rows) ? rows : []).map(row => (Array.isArray(row) ? row.map(cell => String(cell)) : []))
       if (one.model !== null && one.model !== undefined && one.model.type === 'table' && Array.isArray(one.model.rows)) {
         doc.model = { type: 'table', rows: cleanRows(one.model.rows) }
@@ -2379,6 +2444,7 @@ window.__ModuleLoader__.load({
           id: 'main', sid: sessionId,
           key: 'file:' + sessionTail(sessionId) + '/' + String(body.file || file),
           fileName: String(body.file || file), title: String(body.title || file),
+          fileMtime: typeof body.mtime === 'number' ? body.mtime : 0,
           source: body.text, blocks, baseCount: blocks.length, local: false, appends: [],
         }, { docPick: '', docView: null, docNotice: '' })
         return true
@@ -2464,6 +2530,9 @@ window.__ModuleLoader__.load({
       if (healed.removed > 0) libCommit(sessionId, healed.bucket)
       const bucket = libOf(sessionId)
       const firstSync = runtime.diskKnown[sessionId] !== true
+      /* 0.138 · A1：把这次的磁盘清单留一份，建聊天基线时要用（先存清单，再把 diskKnown 置上）。 */
+      if (runtime.diskItems === undefined) runtime.diskItems = {}
+      runtime.diskItems[sessionId] = listed.items
       runtime.diskKnown[sessionId] = true
       /* 0.113.4：已有条目的正文可能和磁盘对不上（旧版本取错文件留下的）。
          按 UTF-8 字节数比对，对不上就重取一次；服务器现在会 404 而不是退回别的文件。 */
@@ -2480,7 +2549,7 @@ window.__ModuleLoader__.load({
         try {
           const got = await fetch('/annotate-doc/latest?sid=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(file)).then(response => response.json())
           if (got !== null && got.ok === true && typeof got.text === 'string' && got.text !== '') {
-            repaired[key] = { ...entry, text: got.text, at: Number(item.mtime) || entry.at, title: String(got.title || entry.title) }
+            repaired[key] = { ...entry, text: got.text, at: Number(item.mtime) || entry.at, title: String(got.title || entry.title), mtime: typeof got.mtime === 'number' ? got.mtime : 0 }
             repairedKeys.add(key)
             repairCount += 1
           }
@@ -2506,6 +2575,7 @@ window.__ModuleLoader__.load({
               source: fixed.text,
               title: fixed.title || cur.title,
               fileName: cur.fileName,
+              fileMtime: typeof fixed.mtime === 'number' && fixed.mtime > 0 ? fixed.mtime : cur.fileMtime,
             })
           }
         }
@@ -2519,16 +2589,20 @@ window.__ModuleLoader__.load({
       const loaded = []
       for (const one of fresh) {
         let text = ''
+        let mtime = 0
         try {
           const got = await fetch('/annotate-doc/latest?sid=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(one.file)).then(response => response.json())
-          if (got !== null && got.ok === true && typeof got.text === 'string') text = got.text
+          if (got !== null && got.ok === true && typeof got.text === 'string') {
+            text = got.text
+            mtime = typeof got.mtime === 'number' ? got.mtime : 0
+          }
         } catch (error) {
           text = ''
         }
         if (text === '') continue
         if (typeof one.replaces === 'string' && one.replaces !== '') delete nextBucket[one.replaces]
-        nextBucket[one.key] = { title: one.title, text, at: one.at, sid: sessionId, trusted: true }
-        loaded.push({ ...one, text })
+        nextBucket[one.key] = { title: one.title, text, at: one.at, sid: sessionId, trusted: true, mtime }
+        loaded.push({ ...one, text, mtime })
       }
       if (loaded.length === 0) return
       libCommit(sessionId, nextBucket)
@@ -2547,6 +2621,7 @@ window.__ModuleLoader__.load({
         key: newest.key,
         fileName: newest.file,
         title: newest.title,
+        fileMtime: newest.mtime,
         source: newest.text,
         blocks,
         baseCount: blocks.length,
@@ -3444,6 +3519,54 @@ window.__ModuleLoader__.load({
         return current.fileName === file.file                        /* 只认同一个文件的更新 */
       }
       return file.title === current.title                            /* 首次认领必须同名文档 */
+    }
+
+    /** 0.138 · A1：标题 / 文件名压成可比的样子（去 .md、Windows 非法字符换 -、压空白、掐 40 字、小写）——和宿主 safeSegment 的结果对得上。 */
+    function docTitleNorm(raw) {
+      return String(raw === undefined || raw === null ? '' : raw)
+        .replace(/\.md$/iu, '')
+        /* eslint-disable-next-line no-control-regex */
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/gu, '-')
+        .replace(/\s+/gu, ' ')
+        .replace(/^[.\s-]+/u, '')
+        .replace(/[.\s-]+$/u, '')
+        .trim()
+        .slice(0, 40)
+        .toLowerCase()
+    }
+
+    /** 0.138 · A1：聊天块的标题（第一个标题行，没有就第一行非空文字），和采纳时起文件名用的是同一个算法。 */
+    function chatTitleOf(text) {
+      const body = String(text === undefined || text === null ? '' : text)
+      const heading = /^#{1,6}\s*(.+)$/mu.exec(body)
+      const plain = body.split('\n').filter(line => line.trim() !== '')[0] || '未命名文档'
+      return (heading === null ? plain : heading[1]).replace(/[*`]/gu, '').trim().slice(0, 40)
+    }
+
+    /**
+     * 0.138 · A1：第一次可见扫描时，哪些聊天块算「历史」（之后永不采纳）。纯函数。
+     * 以前：当时在聊天里的全算。于是「围栏已经在聊天里、面板才第一次扫描」（自动打开正是这样）的那份文档
+     * 永远不被采纳、不落盘（2026-11-30 真机：会话目录不存在）。
+     * 现在：最新那一块（foundKey）如果**磁盘上没有同名文件**，就不算历史——它还没落过盘，采纳它不会盖掉任何东西。
+     * 磁盘上已有同名文件的仍算历史（那多半是旧会话：磁盘上那份可能被工具改得比聊天里新）。
+     * diskItems 不是数组（清单没拿到）时保守处理：全算历史，和以前一样。
+     */
+    function chatBaselineKeys(list, foundKey, diskItems) {
+      const keys = new Set()
+      const entries = Array.isArray(list) ? list : []
+      for (const item of entries) {
+        if (item !== null && item !== undefined && typeof item.key === 'string') keys.add(item.key)
+      }
+      if (typeof foundKey !== 'string' || foundKey === '') return keys
+      keys.add(foundKey)
+      if (Array.isArray(diskItems) !== true) return keys
+      const found = entries.find(item => item !== null && item !== undefined && item.key === foundKey)
+      const title = docTitleNorm(found === undefined ? '' : (typeof found.title === 'string' && found.title !== '' ? found.title : chatTitleOf(found.text)))
+      if (title === '') return keys
+      const onDisk = diskItems.some(item => item !== null && item !== undefined
+        && (docTitleNorm(item.title) === title || docTitleNorm(item.file) === title))
+      if (onDisk !== true) keys.delete(foundKey)
+      return keys
     }
 
     /**
@@ -6479,7 +6602,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.137.3'
+    const PLUGIN_VERSION = '0.138.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9011,6 +9134,9 @@ window.__ModuleLoader__.load({
       return { spans, covered }
     }
 
+    /** 0.138 · A10a：不是 UTF-8 的 csv 为什么不能改。 */
+    const BAD_ENCODING_TIP = '这份 csv 不是 UTF-8 编码（多半是 Excel 存的 GBK），这里读出来的中文是乱码，写回会把它们永久写坏，所以只读。用 Excel 另存为「CSV UTF-8」后再打开就能改'
+
     function TableView(props) {
       const doc = props.doc
       const sessionId = props.sessionId
@@ -9207,7 +9333,7 @@ window.__ModuleLoader__.load({
                 setLastWrite(null)
                 setNotice(why === 'stale' ? '文件已变，撤销取消（' + cellLabel(r, c) + ' 没动）' : '没撤销：' + (why === '' ? '未知原因' : why))
               } else {
-                setNotice(why === 'stale' ? '文件在别处被改过，先重新打开再改' : ('没写回：' + (why === '' ? '未知原因' : why)))
+                setNotice(why === 'stale' ? '文件在别处被改过，先重新打开再改' : (why === 'bad-encoding' ? BAD_ENCODING_TIP : ('没写回：' + (why === '' ? '未知原因' : why))))
               }
             }
           } catch (error) {
@@ -9337,11 +9463,17 @@ window.__ModuleLoader__.load({
             /* 只有状态列弹候选值（optionsOfColumn 对非状态列回 []，不是 null，以前普通格也会弹一个空浮层）。 */
             const quick = optionsOfColumn(c)
             if (r === 0 || statusCell !== true || formula !== '') return
+            if (doc !== null && doc !== undefined && doc.badEncoding === true) return
             const rect = event.currentTarget.getBoundingClientRect()
             setPicker({ r, c, value: value, options: quick, x: rect.left, y: rect.bottom + 4 })
           },
           onDoubleClick: () => {
             if (formula !== '') return
+            /* 0.138 · A10a：不是 UTF-8 的 csv 不开编辑框，说清楚原因。 */
+            if (doc !== null && doc !== undefined && doc.badEncoding === true) {
+              setNotice(BAD_ENCODING_TIP)
+              return
+            }
             setEditor({ r, c, value: value })
           },
           onContextMenu: event => {
@@ -10063,14 +10195,15 @@ window.__ModuleLoader__.load({
             setCandidate(previous => (previous === scan.candidate ? previous : String(scan.candidate === undefined ? '' : scan.candidate)))
           }
           /* 0.113.2：第一次扫描时记下「本来就存在的聊天块」，它们算历史，不许被采纳成当前文档。 */
+          /* 0.138 · A1：建基线要先知道磁盘上有哪些文档（见 chatBaselineKeys），所以等第一次磁盘清单回来再建；
+             清单 3 秒还没回来（宿主不通）就按老规矩全算历史。基线没建好之前不采纳（下面有一道 return）。 */
           try {
             if (runtime.chatBaseline[sessionId] === undefined) {
-              const keys = new Set()
-              for (const item of (Array.isArray(scan.list) ? scan.list : [])) {
-                if (item !== null && item !== undefined && typeof item.key === 'string') keys.add(item.key)
+              const diskReady = runtime.diskKnown[sessionId] === true
+              if (diskReady || Date.now() - startedAt >= 3000) {
+                runtime.chatBaseline[sessionId] = chatBaselineKeys(scan.list, scan.foundKey,
+                  diskReady && runtime.diskItems !== undefined ? runtime.diskItems[sessionId] : null)
               }
-              if (typeof scan.foundKey === 'string' && scan.foundKey !== '') keys.add(scan.foundKey)
-              runtime.chatBaseline[sessionId] = keys
             }
           } catch (error) { /* 忽略 */ }
           /* 扫描到的每一份都进文档库（增量合并，只有真变了才写盘）。 */
@@ -10131,6 +10264,8 @@ window.__ModuleLoader__.load({
           }
           /* 正在本地编辑时不要覆盖用户的手改；其余时候跟聊天里的最新一版对齐。 */
           if (scan.found === null || state.docEditing === true) return
+          /* 0.138 · A1：基线还没建好（在等磁盘清单）就先不采纳，下一拍再来。 */
+          if (runtime.chatBaseline[sessionId] === undefined) return
           const current = state.doc
           /* 续写：只换末尾追加的那几段，正文和他已经批注过的段落一个字节都不动。 */
           if (scan.mode === 'append' && current !== null && Array.isArray(current.blocks)) {
@@ -10174,6 +10309,24 @@ window.__ModuleLoader__.load({
             /* 内容相同就到此为止。以前这里会把 sid 改写成当前会话（“聊天里摆着同一份，认领过来”），
                那等于用“内容像”当归属证据 —— 别的会话的文档就这样被永久偷过来（2026-11-27 修）。
                归属只认两件事：文件键的目录尾巴、本会话聊天里扫到并在库里的 trusted 标记。 */
+            /* 0.138 · A1：当前这份是「从库里采纳的快照」（origin library），而它正是聊天里这一块、这块又不算历史：
+               补成 chat 来源，它才会落盘。以前停在 library 来源，永远不写盘。连两拍内容一样才动（别把流式的半截落下去）。 */
+            const sameBlock = docBelongsTo(current, sessionId) && current.origin === 'library'
+              && String(current.key === undefined ? '' : current.key) === String(scan.foundKey || 'saved')
+            const baseKeys = runtime.chatBaseline[sessionId]
+            if (sameBlock !== true || baseKeys === undefined || baseKeys.has(current.key) || state.docPick !== '') return
+            if (scan.found !== chatSeenText) {
+              chatSeenText = scan.found
+              chatSeenTicks = 0
+              return
+            }
+            chatSeenTicks += 1
+            const promoted = { ...current, origin: 'chat', title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) }
+            adoptedSetOf(sessionId).add(current.key)
+            docChatTouchedAt = Date.now()
+            commit({ doc: promoted })
+            runtime.docBySid[sessionId] = promoted
+            scheduleDocFile(promoted)
             return
           }
           /* 流式生成期间内容每拍都在变：等它连续两拍不变才动，否则面板会一直闪（2026-11-26 的现场）。 */
@@ -10195,7 +10348,9 @@ window.__ModuleLoader__.load({
           docSwitchCount += 1
           if (action === 'update') {
             /* 同一块定稿/变长：就地更新内容，保留 key 与标题，不新建文档。 */
-            putDoc({ ...current, blocks: fullBlocks, baseCount: fullBlocks.length, source: scan.found, editedAt: Date.now(), origin: 'chat' })
+            /* 0.138 · A1：从库里采纳来的那份没有 title，这里补上——落盘按它起文件名，缺了宿主只能拿正文首行猜。 */
+            putDoc({ ...current, blocks: fullBlocks, baseCount: fullBlocks.length, source: scan.found, editedAt: Date.now(), origin: 'chat',
+              title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) })
             return
           }
           adoptedSetOf(sessionId).add(chatKey)
@@ -10263,6 +10418,7 @@ window.__ModuleLoader__.load({
             sid: sessionId,
             key,
             fileName: libName,
+            fileMtime: typeof entry.mtime === 'number' ? entry.mtime : 0,
             blocks,
             baseCount: blocks.length,
             appends: [],
@@ -10315,6 +10471,8 @@ window.__ModuleLoader__.load({
                   baseCount: freshBlocks.length,
                   source: entry.text,
                   title: entry.title || cur.title,
+                  /* 0.138 · A3：正文换成库里那版，版本戳也要跟着换（库条目记着读它时的 mtime）。 */
+                  fileMtime: typeof entry.mtime === 'number' && entry.mtime > 0 ? entry.mtime : cur.fileMtime,
                 })
               }
             }
@@ -12369,7 +12527,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
