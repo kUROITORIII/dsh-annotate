@@ -2388,6 +2388,11 @@ window.__ModuleLoader__.load({
      * 背景：文档副本删掉后，localStorage 里的库条目还在，面板会继续显示它（2026-11-27）。
      * 每个会话每次启动只跑一次。 */
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
+    /** [diag-prenote] 临时诊断（0.128.2，查清「预批注看不见」后删）：前缀固定，便于 grep；只记结构不记正文。 */
+    function diagPrenote(text) {
+      try { logLine('[diag-prenote] ' + String(text).slice(0, 400)) } catch (error) { /* 诊断失败不影响功能 */ }
+    }
+
     function logLine(text) {
       try {
         fetch('/annotate-log', {
@@ -2651,11 +2656,48 @@ window.__ModuleLoader__.load({
       }
     }
     /** 当前文档的块（批注面板判断「原文还在不在」用同一份）。 */
-    function docBlocksNow() {
-      const doc = state.doc
+    function docBlocksNow(sessionId) {
+      /* 0.128.2：按会话取「这个会话自己那份」（runtime.docBySid），不再直接读全局 state.doc——
+         两个会话的面板同时开着时，全局那份可能是别人的，卡片会误报「原文已改」。
+         不传 sessionId 时保持旧行为（全局那份）。 */
+      const doc = docForSession(sessionId)
       if (isFileDoc(doc)) return fileDocBlocks(doc)
       if (doc === null || doc === undefined || Array.isArray(doc.blocks) !== true) return []
       return doc.blocks
+    }
+
+    /** 0.128.2：某个会话当前的文档——先它自己那份（docBySid），再全局那份（必须属于它）；都不是就 null。 */
+    function docForSession(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return state.doc === undefined ? null : state.doc
+      const own = runtime.docBySid[sessionId]
+      if (own !== undefined && own !== null && docBelongsTo(own, sessionId)) return own
+      if (state.doc !== null && state.doc !== undefined && docBelongsTo(state.doc, sessionId)) return state.doc
+      return null
+    }
+
+    /**
+     * 0.128.2 · 纯函数：结论写回只认「面板上正在看的那份」。
+     * - 没传文档 / 文档不属于这个会话 → 拒绝；
+     * - 这条批注记着自己挂在哪份（ref.fileKey，旧条目看 docKey），和眼前这份对不上 → 拒绝（文档已经换了）；
+     * - 都对上 → 放行。
+     * @returns {{ ok: true, doc: object } | { ok: false, hint: string }}
+     */
+    function writeBackDocFor(shownDoc, entry, sessionId) {
+      if (shownDoc === null || shownDoc === undefined || typeof shownDoc.source !== 'string') {
+        return { ok: false, hint: '当前没有打开的文档，没法写回' }
+      }
+      if (docBelongsTo(shownDoc, sessionId) !== true) {
+        return { ok: false, hint: '这份文档不属于当前会话，写回取消' }
+      }
+      const one = entry === null || entry === undefined ? {} : entry
+      const own = one.ref !== null && one.ref !== undefined && typeof one.ref.fileKey === 'string' && one.ref.fileKey !== ''
+        ? one.ref.fileKey
+        : (typeof one.docKey === 'string' ? one.docKey : '')
+      const shownKey = typeof shownDoc.key === 'string' ? shownDoc.key : ''
+      if (own !== '' && shownKey !== '' && own !== shownKey) {
+        return { ok: false, hint: '这份文档已经换了，写回取消' }
+      }
+      return { ok: true, doc: shownDoc }
     }
 
     /** 整篇里是否还能找到这句原文（逐字，找不到再用模糊匹配兜一次）。 */
@@ -3842,6 +3884,10 @@ window.__ModuleLoader__.load({
       const ready = note.trim().length > 0 && warning === null
 
       const submit = (andSend) => {
+        /* [diag-prenote] 临时诊断（0.128.2）：分清「没点着 / 没提交 / 存了但没显示」。查清后删。只记结构，不记正文。 */
+        diagPrenote('submit v=' + PLUGIN_VERSION + ' send=' + String(andSend === true) + ' ready=' + String(ready)
+          + ' sid=' + sessionTail(String(sessionId || '')) + ' kind=' + String(target === null ? 'null' : target.kind)
+          + ' key=' + String(target === null || target === undefined ? '' : (target.docKey || '-')) + ' noteLen=' + String(note.trim().length))
         if (!ready) return
         const payload = {
           kind,
@@ -3870,6 +3916,14 @@ window.__ModuleLoader__.load({
           payload.target = 'chat'
         }
         const added = addAnnotation(sessionId, payload)
+        {
+          const made = added === null || added === undefined ? null : added.item
+          diagPrenote('stored id=' + String(made === null ? '-' : made.id) + ' target=' + String(made === null ? '-' : made.target)
+            + ' docKey=' + String(made === null ? '-' : (made.docKey || '-')) + ' status=' + String(made === null ? '-' : made.status)
+            + ' listLen=' + String(itemsOf(sessionId).length))
+          /* 让文档面板下一次渲染报一次「它看不看得见这条」。 */
+          if (made !== null && made.target === 'doc') runtime.diagPrenoteId = { id: made.id, sid: String(sessionId || '') }
+        }
         clearTarget()
         try {
           clearSelection()
@@ -3980,7 +4034,7 @@ window.__ModuleLoader__.load({
           /* 新批注这一版也要能听写：线程卡里有，浮层里没有的话第一次就得打字。 */
           h(MicButton, { value: note, onChange: setNote, targetRef: areaRef }),
           h(CopyButton, { text: captured.current.full }),
-          h('button', { type: 'button', className: 'dsha-btn', onClick: () => dismiss() }, '取消'),
+          h('button', { type: 'button', className: 'dsha-btn', onClick: () => { diagPrenote('cancel-button'); dismiss() } }, '取消'),
           h('button', {
             type: 'button',
             className: 'dsha-btn',
@@ -4488,7 +4542,7 @@ window.__ModuleLoader__.load({
         const key = entry.id + '|' + String(entry.quote) + '|'
           + String(entry.lineStart) + '|' + String(entry.path)
           + '|' + String(state.doc === null || state.doc === undefined ? 0 : state.doc.editedAt)
-          + '|' + String(docBlocksNow().length)
+          + '|' + String(docBlocksNow(sessionId).length)
         const now = Date.now()
         const cache = runtime.lostCache
         if (cache.size > 300) cache.clear()
@@ -4499,7 +4553,7 @@ window.__ModuleLoader__.load({
           /* 文档批注：整篇里都找不到这句原文，才算「失效」。
              以前只判定 file 目标，文档批注即使原文被改掉也一声不响（用户看到的
              就是「重启后高亮没了，也没人告诉我为什么」）。 */
-          : (entry.target === 'doc' && quoteInDocBlocks(docBlocksNow(), entry.quote) !== true)
+          : (entry.target === 'doc' && docBlocksNow(sessionId).length > 0 && quoteInDocBlocks(docBlocksNow(sessionId), entry.quote) !== true)
         cache.set(entry.id, { key, at: now, value })
         return value
       }
@@ -5144,12 +5198,18 @@ window.__ModuleLoader__.load({
         commit({ surface: null, docPending: null })
       }
       React.useEffect(() => {
-        const onKey = (event) => { if (event.key === 'Escape') close() }
+        const onKey = (event) => { if (event.key === 'Escape') { diagPrenote('close reason=esc'); close() } }
         /* 点空白处就关掉：以前只能点右下角「关闭」，很别扭。 */
         const onDown = (event) => {
           const host = hostRef.current
           if (host === null) return
           if (event.target instanceof Node && host.contains(event.target)) return
+          /* [diag-prenote] 记下是点到哪儿被关的（标签 + class 前 40 字），分清「点歪了」。 */
+          {
+            const el = event.target instanceof Element ? event.target : null
+            diagPrenote('close reason=outside on=' + (el === null ? '?' : el.tagName.toLowerCase() + '.' + String(el.className || '').slice(0, 40))
+              + ' hosts=' + String(document.querySelectorAll('.dsha-float').length))
+          }
           close()
         }
         document.addEventListener('keydown', onKey)
@@ -5788,7 +5848,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.128.1'
+    const PLUGIN_VERSION = '0.128.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7035,11 +7095,14 @@ window.__ModuleLoader__.load({
       }
       /* 结论回写：把回答写进文档（用户点按钮才执行；写完把这条标成已处理）。 */
       const writeBack = (target, mode) => {
-        const doc = state.doc
-        if (doc === null || doc === undefined || typeof doc.source !== 'string') {
-          commit({ reanchorHint: '当前没有打开的文档，没法写回' })
+        /* 0.128.2：只写回面板上正在看的那份（props.doc），不读全局 state.doc——
+           两个会话的面板同时开着时，全局那份可能是别人的；写回会落盘，写错就改到另一个会话的文件。 */
+        const decided = writeBackDocFor(props.doc, target, sessionId)
+        if (decided.ok !== true) {
+          commit({ reanchorHint: decided.hint })
           return
         }
+        const doc = decided.doc
         /* 0.115：txt / 代码 / 表格是只读预览（caps.writeBack=false）。 */
         if (isFileDoc(doc)) {
           commit({ reanchorHint: '这类文件目前只读，不支持把结论写回' })
@@ -9446,6 +9509,23 @@ window.__ModuleLoader__.load({
       const marksSorted = marks.slice().sort((a, b) => (
         Number(a.blockIndex === undefined ? 0 : a.blockIndex) - Number(b.blockIndex === undefined ? 0 : b.blockIndex)
       ))
+      /* [diag-prenote] 临时诊断（0.128.2）：刚存的那条，这个面板看不看得见、为什么。只报一次。查清后删。 */
+      {
+        const probe = runtime.diagPrenoteId
+        if (probe !== undefined && probe !== null) {
+          if (probe.sid === sessionId) {
+            runtime.diagPrenoteId = null
+            const hit = itemsOf(sessionId).find(entry => entry.id === probe.id)
+            diagPrenote('panel sid=' + sessionTail(String(sessionId || '')) + ' found=' + String(hit !== undefined)
+              + ' itemKey=' + String(hit === undefined ? '-' : (hit.docKey || '-')) + ' shownKey=' + String(activeDocKey || '-')
+              + ' inMarks=' + String(marks.some(entry => entry.id === probe.id)) + ' marks=' + String(marks.length)
+              + ' viewing=' + String(viewing !== null) + ' open=' + String(open))
+          } else if (probe.otherLogged !== true) {
+            probe.otherLogged = true
+            diagPrenote('panel-other panelSid=' + sessionTail(String(sessionId || '')) + ' itemSid=' + sessionTail(String(probe.sid || '')))
+          }
+        }
+      }
 
       const scrollToHit = (hit) => {
         const body = bodyRef.current
@@ -9531,7 +9611,7 @@ window.__ModuleLoader__.load({
         /* 这一段里有「原文被改掉、定位不到」的批注：角标标橙，和卡片上的橙红一致。
            正文里已经没有可上色的文字（引文不在），所以只能标在段落上。 */
         const lostCount = inBlock.filter(entry => entry.target === 'doc'
-          && quoteInDocBlocks(docBlocksNow(), entry.quote) !== true).length
+          && quoteInDocBlocks(isFileDoc(doc) ? fileDocBlocks(doc) : blocks, entry.quote) !== true).length
         return [
           ...children,
           h('span', {
@@ -10616,6 +10696,8 @@ window.__ModuleLoader__.load({
           ? null
           : h(ThreadCard, {
             sessionId,
+            /* 0.128.2：结论写回只认面板上正在看的这份（看历史版时不给，写回本来就会拒绝）。 */
+            doc: viewing === null ? doc : null,
             entryId: state.docThread.entryId,
             onClose: () => commit({ docThread: null }),
             style: { left: String(state.docThread.x) + 'px', top: String(state.docThread.y) + 'px' },
@@ -10906,6 +10988,8 @@ window.__ModuleLoader__.load({
         parseCellRef, mergePlan,
         /* 0.128 · UI ③ */
         statusLabelOf,
+        /* 0.128.2 */
+        writeBackDocFor, docForSession, docBlocksNow,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
