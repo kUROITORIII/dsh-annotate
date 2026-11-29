@@ -4153,7 +4153,7 @@ window.__ModuleLoader__.load({
     /** 根作用域的侧栏拿不到 inputActions，由会话作用域的按钮把它挂过来。
      *  `target` 是文件选区的唯一接缝：谁采到「文件 + 行号 + 原文」谁就往这里写，
      *  AnnotateSurface 消费后立刻清空，绝不跨批次残留。 */
-    const runtime = { actions: null, target: null, targetAt: 0, trace: '', ctx: null, replyScan: { refs: [], total: 0 }, replySeen: {}, lostCache: new Map(), autoOpen: {}, settingsForm: null, dockDispose: null, dockOn: null, docPurged: {}, diskSyncAt: {}, diskKnown: {}, chatBaseline: {}, settleLogged: {}, docBySid: {} }
+    const runtime = { actions: null, target: null, targetAt: 0, trace: '', ctx: null, replyScan: { refs: [], total: 0 }, replySeen: {}, lostCache: new Map(), autoOpen: {}, settingsForm: null, dockDispose: null, dockOn: null, docPurged: {}, diskSyncAt: {}, diskKnown: {}, chatBaseline: {}, settleLogged: {}, docBySid: {}, lastWrites: {} }
 
     function freshTarget() {
       if (runtime.target === null) return null
@@ -6412,7 +6412,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.6'
+    const PLUGIN_VERSION = '0.133.7'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8598,7 +8598,17 @@ window.__ModuleLoader__.load({
         return all.slice(0, 18)
       }
       /* 0.133.3 · 1a：最近一次写回（只记这一次）：{ r, c, before, after, mtime }。提示条上给「撤销」。 */
-      const [lastWrite, setLastWrite] = React.useState(null)
+      /* 0.133.7：这条记录放在会话级的 runtime.lastWrites 里（按 会话 + 文件键 + 工作表），
+         不再只活在组件 state 里——以前切一下文档 / 工作表，TableView 一卸载，撤销就没了（2026-11-29 实测）。
+         组件 state 只用来触发重渲染；真值以 runtime 为准。 */
+      const writeKey = String(sessionId || '') + '|' + String(doc !== null && doc !== undefined && typeof doc.key === 'string' ? doc.key : '') + '|' + String(sheet || '')
+      const [, setWriteTick] = React.useState(0)
+      const lastWrite = runtime.lastWrites[writeKey] === undefined ? null : runtime.lastWrites[writeKey]
+      const setLastWrite = (value) => {
+        if (value === null) delete runtime.lastWrites[writeKey]
+        else runtime.lastWrites[writeKey] = value
+        setWriteTick(n => n + 1)
+      }
       /* 写回成功后宿主回的新 mtime：文件重读回来之前就再改一格，用它当乐观锁的基准，别被自己上一次写判成 stale。 */
       const knownMtimeRef = React.useRef(0)
       const cellNow = (r, c) => (Array.isArray(rows[r]) && rows[r][c] !== undefined && rows[r][c] !== null ? String(rows[r][c]) : '')
@@ -8962,16 +8972,19 @@ window.__ModuleLoader__.load({
             : null),
         pickerNode,
         (saving === '' ? null : h('div', { className: 'dsha-tv-foot' }, '正在写回 ' + saving + '…')),
-        (notice === '' ? null : h('div', { className: 'dsha-tv-foot' },
-          notice,
-          lastWrite !== null && saving === '' && notice.indexOf('已写回 ') === 0
-            ? h('button', {
+        (notice === '' ? null : h('div', { className: 'dsha-tv-foot' }, notice)),
+        /* 0.133.7：撤销是独立的一行，不挂在 notice 上（notice 会被别的操作清空）；
+           只要还有「上一次写回」就在，直到下一次写回或撤销掉。 */
+        lastWrite !== null && saving === ''
+          ? h('div', { className: 'dsha-tv-foot dsha-tv-undo-bar' },
+            h('span', null, '上一次写回：' + cellLabel(lastWrite.r, lastWrite.c) + ' 「' + lastWrite.before + '」→「' + lastWrite.after + '」'),
+            h('button', {
               type: 'button',
               className: 'dsha-mini dsha-tv-undo',
               title: '把 ' + cellLabel(lastWrite.r, lastWrite.c) + ' 改回「' + lastWrite.before + '」（只撤这一次；文件之后被改过就不撤）',
               onClick: undoLastWrite,
-            }, '撤销')
-            : null)))
+            }, '撤销'))
+          : null)
     }
 
     /**
