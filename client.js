@@ -6451,7 +6451,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.7'
+    const PLUGIN_VERSION = '0.136.8'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7118,19 +7118,6 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return false
       }
-    }
-
-    /** 0.136.4 · [diag-bar] 写一行（每个会话最多 6 行，单行 ≤ 400 字）。诊断用，下一版删。 */
-    function diagBarLine(sessionId, parts) {
-      try {
-        runtime.diagBar = runtime.diagBar || {}
-        const key = sessionTail(String(sessionId || '')) || 'none'
-        const used = runtime.diagBar[key] || 0
-        /* 0.136.7：6 → 20，连拖 6 次（每次 up + set，藏着的实例还有 skip-clear）不够记。 */
-        if (used >= 20) return
-        runtime.diagBar[key] = used + 1
-        logLine(['[diag-bar]', 'n=' + String(used + 1), ...parts].join(' ').slice(0, 400))
-      } catch (error) { /* 诊断失败不影响任何东西 */ }
     }
 
     /** 0.136.3 · 把选区 [start, end) 两端落在分隔符上的字（空格、|、换行）修掉；修完为空就原样返回空区间。 */
@@ -9880,42 +9867,6 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open, wide])
 
-      /* 0.136.4 · [diag-bar] 一次性诊断（**下一版整段删掉**）：查「表格在正文顶部时划句工具条看不见」。
-         0.136.3 那版只量了最后一个 .dsha-toolbar，而屏幕上有两个（count=2），量到的是藏起来的那个（0x0）。
-         这一版：同一次划选只记一行（按 docToolbar.at 去重，两个实例的 effect 都会跑），逐个枚举每个工具条节点：
-         属于哪个实例（data-dsha-owner）、是不是在看切过来的那份、屏幕位置、display / visibility / opacity、所在文档面板的框、中心点上实际是谁。
-         另有一行 clear：某个实例清掉了别的实例刚设的工具条（见 onUp 里的「不在我的正文里」分支）。只读，每个会话最多 6 行。 */
-      React.useEffect(() => {
-        const bar = state.docToolbar
-        if (bar === null || bar === undefined) return undefined
-        const timer = window.setTimeout(() => {
-          try {
-            if (runtime.diagBarAt === bar.at) return
-            runtime.diagBarAt = bar.at
-            const els = Array.from(document.querySelectorAll('.dsha-toolbar'))
-            const name = node => (node === null || node === undefined ? '-' : (String(node.tagName || '').toLowerCase()
-              + (typeof node.className === 'string' && node.className.trim() !== '' ? '.' + node.className.trim().split(/\s+/u)[0] : '')))
-            /* 0.136.7：坐标一律是 CSS 像素、相对窗口（getBoundingClientRect 口径），不是屏幕物理像素；乘 dpr 再加窗口位置才是屏幕上的点。 */
-            const parts = ['set', 'units=css-px,窗口内', 'dpr=' + String(window.devicePixelRatio || 1), 'sel=' + String(bar.startChar) + '-' + String(bar.endChar),
-              'owner=' + String(bar.owner || '-'), 'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)),
-              'vh=' + String(window.innerHeight), 'count=' + String(els.length)]
-            els.forEach((el, i) => {
-              const r = el.getBoundingClientRect()
-              const cs = window.getComputedStyle(el)
-              const docBox = el.closest('.dsha-doc')
-              const dr = docBox === null ? null : docBox.getBoundingClientRect()
-              const hit = r.width > 0 && r.height > 0 ? document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)) : null
-              parts.push('[' + String(i) + ']' + String(el.getAttribute('data-dsha-owner') || '-') + ' view=' + String(el.getAttribute('data-dsha-viewing') || '-')
-                + ' rect=' + String(Math.round(r.left)) + ',' + String(Math.round(r.top)) + ',' + String(Math.round(r.width)) + 'x' + String(Math.round(r.height))
-                + ' disp=' + cs.display + ' vis=' + cs.visibility + ' op=' + cs.opacity
-                + ' doc=' + (dr === null ? '-' : String(Math.round(dr.top)) + '-' + String(Math.round(dr.bottom)))
-                + ' hit=' + (hit === null ? '-' : (el.contains(hit) ? 'self' : name(hit))))
-            })
-            diagBarLine(sessionId, parts)
-          } catch (error) { /* 诊断失败不影响任何东西 */ }
-        }, 60)
-        return () => window.clearTimeout(timer)
-      }, [state.docToolbar])
 
       /* 0.133.6 · 第 3 条：抽屉一打开，焦点落到第一条，↑↓ 就能走、Enter 打开线程卡（行上的 onKeyDown）。 */
       React.useEffect(() => {
@@ -10307,7 +10258,8 @@ window.__ModuleLoader__.load({
       }, [open, sessionId])
 
       const bodyRef = React.useRef(null)
-      /* 0.136.4 · [diag-bar]：每个 DocPanel 实例一个短 id，用来分清屏幕上的两个工具条各属于哪个实例（诊断用，下一版随诊断删）。 */
+      /* 每个 DocPanel 实例一个短 id（0.136.4 起；0.136.6 起是修复的一部分，不是诊断）：docToolbar.owner 记下是哪个实例设的工具条，
+         「不在我的正文里」时只清自己设的——DSH 侧栏会为去过的会话各留一个藏着的页签实例，不这样它会清掉可见实例的工具条。 */
       const instanceRef = React.useRef('')
       if (instanceRef.current === '') instanceRef.current = Math.random().toString(36).slice(2, 6)
       const rootRef = React.useRef(null)
@@ -10482,13 +10434,8 @@ window.__ModuleLoader__.load({
           window.setTimeout(() => {
             const body = bodyRef.current
             if (body === null) return
-            /* 0.136.7 · [diag-bar]：可见实例每次松开鼠标记一行 up（结果 + 选区偏移），好按日志数「拖了几次、出了几次」。下一版随诊断删。 */
-            const upLine = (outcome, extra) => {
-              if (elementShown(bodyRef.current)) diagBarLine(sessionId, ['up', 'by=' + instanceRef.current, 'outcome=' + outcome, ...(extra || [])])
-            }
             const selection = window.getSelection()
             if (selection === null || selection.isCollapsed === true || selection.rangeCount === 0) {
-              upLine('empty')
               if (state.docToolbar !== null) commit({ docToolbar: null })
               return
             }
@@ -10502,24 +10449,15 @@ window.__ModuleLoader__.load({
                  选区不在我这个实例的正文里时，以前一律清掉——藏着的那个实例就把可见实例刚设的工具条清了，屏幕上什么都不出
                  （0.136.4 诊断实锤：clear by=yzg9 owner=btg9 reason=not-in-my-body）。现在别的实例设的不碰。 */
               const bar = state.docToolbar
-              if (bar !== null && bar !== undefined && bar.owner !== undefined && bar.owner !== instanceRef.current) {
-                /* [diag-bar]：守住了一次（本来会清掉别人的），记一行，下一版随诊断删。 */
-                diagBarLine(sessionId, ['skip-clear', 'by=' + instanceRef.current, 'owner=' + String(bar.owner || '-'),
-                  'reason=' + (blockElement === null ? 'no-block' : 'not-in-my-body'), 'mode=' + (embedded ? 'tab' : (wide ? 'wide' : 'float'))])
-                return
-              }
-              upLine(blockElement === null ? 'no-block' : 'not-in-my-body')
+              if (bar !== null && bar !== undefined && bar.owner !== undefined && bar.owner !== instanceRef.current) return
               if (bar !== null && bar !== undefined) commit({ docToolbar: null })
               return
             }
             const picked = offsetsInBlock(blockElement)
             if (picked === null) {
-              upLine('no-offsets')
               if (state.docToolbar !== null) commit({ docToolbar: null })
               return
             }
-            upLine('set', ['sel=' + String(picked.start) + '-' + String(picked.end),
-              'cell=' + (picked.cell !== undefined && picked.cell !== null ? String(picked.cell.row) + ',' + String(picked.cell.col) : '-')])
             const rect = range.getBoundingClientRect()
             const index = Number(blockElement.getAttribute('data-block'))
             commit({
@@ -10534,7 +10472,7 @@ window.__ModuleLoader__.load({
                 y: rect.top,
                 /* 时间戳：右键把选区点没了时，用它判断这个选区还算不算「刚划的」 */
                 at: Date.now(),
-                /* 0.136.4 · [diag-bar]：哪个面板实例设的（诊断用）。 */
+                /* 哪个面板实例设的：「不在我的正文里」时只清自己设的（0.136.6 的修复要用）。 */
                 owner: instanceRef.current,
               },
               /* 重新划词就把上一张线程卡收起来 */
@@ -11916,9 +11854,7 @@ window.__ModuleLoader__.load({
           ? null
           : h('div', {
             className: 'dsha-toolbar',
-            /* 0.136.4 · [diag-bar]：标出这个工具条属于哪个面板实例、是不是在看切过来的那份（诊断用）。 */
-            'data-dsha-owner': instanceRef.current + ':' + (embedded ? 'tab' : (wide ? 'wide' : 'float')),
-            'data-dsha-viewing': viewing === null ? '0' : '1',
+            /* 坐标：docToolbar.x / y 是选区 getBoundingClientRect 的 CSS 像素、相对窗口（不是屏幕物理像素）；工具条是 position:fixed，直接按它摆。 */
             style: {
               left: String(Math.max(8, Math.min(state.docToolbar.x, window.innerWidth - 240))) + 'px',
               top: String(Math.max(8, state.docToolbar.y - 46)) + 'px',
