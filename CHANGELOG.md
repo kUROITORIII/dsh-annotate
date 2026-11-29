@@ -5,13 +5,13 @@
 > **升级须知**：`0.106.0`–`0.108.0` 存在文档面板「两份文档来回跳」（`state.doc` 被多个来源/多个面板实例互抢）。已由 `0.107.6`（库兜底不再抢）、`0.108.0`（单实例）、`0.109.0`（只认本会话目录 + 会话守卫）三处修完。挂着旧版的请 `git pull` 后重启。
 ## 0.137.1 — 2026-11-30
 
-**只加一次性诊断 ，行为不变**（下一版删）。真机报：开了 autoOpenDoc，新会话里 AI 用插件自己的 doc 工具写出文档后，右侧文档栏没有自动打开；日志里那个会话一条相关记录都没有。
+**只加一次性诊断 `[diag-auto]`，行为不变**（下一版删）。真机报：开了 autoOpenDoc，新会话里 AI 用插件自己的 doc 工具写出文档后，右侧文档栏没有自动打开；日志里那个会话一条相关记录都没有。
 
--  每次进来记一行：，三个提前 return 各带 。 只记长度和第一行标题（截 20 字），不记正文。
-- ReplyBridge 的 tick：聊天变了但  为空时（这时  根本不会被调到）记 。
-- 磁盘上来新文档（ 那条路）记一行 ，带  /  /  / 。只记，不打开。
-- 同一行只记一次，总共最多 40 行。只改 ，热重载即生效。
-- 断言 878 → **887**：真跑 （假 state / runtime），锁三个 stop、opened、抛错照旧外抛、去重、限额。拿 0.137.0 跑：这一组在第一步就失败（旧版没有这些函数）。
+- `maybeOpenDocTab` 每次进来记一行：`sid docSid autoDoc alreadyOpened dock tickDirty found opened`，三个提前 return 各带 `stop=autoDoc-off` / `stop=already-opened` / `stop=no-doc-block`。`found` 只记长度和第一行标题（截 20 字），不记正文。
+- ReplyBridge 的 tick：聊天变了但 `active` 为空时（这时 `maybeOpenDocTab` 根本不会被调到）记 `stop=no-active`。
+- 磁盘上来新文档（`why=disk-new` 那条路）记一行 `disk-new`，带 `active` / `docSid` / `alreadyOpened` / `docOpen`。只记，不打开。
+- 同一行只记一次，总共最多 40 行。只改 `client.js`，热重载即生效。
+- 断言 878 → **887**：真跑 `maybeOpenDocTab`（假 state / runtime），锁三个 stop、opened、抛错照旧外抛、去重、限额。拿 0.137.0 跑：这一组在第一步就失败（旧版没有这些函数）。
 
 ## 0.137.0 — 2026-11-29
 
