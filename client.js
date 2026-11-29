@@ -853,6 +853,8 @@ window.__ModuleLoader__.load({
 .dsha-say-btn:hover,.dsha-say-add:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}
 .dsha-say-add{width:28px;height:28px;border-radius:8px}
 .dsha-say-input:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,transparent)}
+/* 0.130.1：正文里有批注的句子是可以点的（点开线程卡）——给手型。 */
+.dsha-doc-span[data-mark]:not([data-mark="__pending__"]){cursor:pointer}
 `
 
     function installStyles() {
@@ -2472,6 +2474,84 @@ window.__ModuleLoader__.load({
      * 清掉本地文档库里「指向的文件已经不在磁盘上」的条目。
      * 背景：文档副本删掉后，localStorage 里的库条目还在，面板会继续显示它（2026-11-27）。
      * 每个会话每次启动只跑一次。 */
+    /* ------------------------------------------------ 0.130.1 · ⑥ 第一步：只读探针 [idec-probe] ----------------
+       目的：看清 better-sidebar 编辑器预览里「行内代码」的真实 DOM 层级，再写只作用于它的覆盖样式（0.131）。
+       规则（与 DSH 会话约定）：只读；每个页面会话只写一行（写过就永远不再跑）；只记结构——标签名、class、
+       data-* 属性名（短的布尔 / 枚举值可带，长的截断），外加那段行内代码的计算背景色；不记正文；整行 ≤ 400 字；
+       找不到就一行不写、不报错。挂在 ReplyBridge 那个 1.5 秒的节拍上，找到一次就停。 */
+
+    /** 纯函数：一个节点 → `tag.cls1.cls2{data-a,data-b=on}`（每段截断，不含正文）。 */
+    function probeDescribe(node) {
+      if (node === null || node === undefined || typeof node.tagName !== 'string') return '?'
+      const tag = node.tagName.toLowerCase()
+      const cls = String(typeof node.className === 'string' ? node.className : '')
+        .trim().split(/\s+/u).filter(Boolean).slice(0, 4).map(one => one.slice(0, 28)).join('.')
+      const attrs = []
+      const list = node.attributes === undefined || node.attributes === null ? [] : Array.from(node.attributes)
+      for (const attr of list) {
+        const name = String(attr.name)
+        if (name.indexOf('data-') !== 0) continue
+        const value = String(attr.value === undefined || attr.value === null ? '' : attr.value)
+        /* 只带「像开关 / 枚举」的短值；其余只记名字。 */
+        attrs.push(value !== '' && value.length <= 12 && /^[\w-]+$/u.test(value) ? name + '=' + value : name)
+        if (attrs.length >= 4) break
+      }
+      return tag + (cls === '' ? '' : '.' + cls) + (attrs.length === 0 ? '' : '{' + attrs.join(',') + '}')
+    }
+
+    /** 纯函数：探针那一行（前缀固定、≤ 400 字）。chain 是从行内代码往上的各层描述。 */
+    function probeLine(version, count, background, chain) {
+      const head = '[idec-probe] v=' + String(version) + ' n=' + String(count) + ' bg=' + String(background || '-') + ' chain='
+      const body = (Array.isArray(chain) ? chain : []).join(' < ')
+      const line = head + body
+      return line.length <= 400 ? line : line.slice(0, 399) + '…'
+    }
+
+    /** 纯函数：一个计算后的颜色（rgb / rgba）是不是「偏绿、且不透明」——要找的就是那个浅绿底的行内代码。 */
+    function isGreenish(cssColor) {
+      const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)/u.exec(String(cssColor === undefined || cssColor === null ? '' : cssColor))
+      if (m === null) return false
+      const r = Number(m[1])
+      const g = Number(m[2])
+      const b = Number(m[3])
+      const a = m[4] === undefined ? 1 : Number(m[4])
+      if (!(a > 0.02)) return false
+      return g >= r + 10 && g >= b + 5
+    }
+
+    /** 这一页里有没有「不在 pre 里、不在聊天流里、不在我们自己面板里、背景偏绿」的行内代码；找到第一个就写一行，然后永远不再跑。
+        只认偏绿的：别的界面（侧聊、别的插件）里也可能有行内代码，先撞上它们就会记错对象、而且再也不跑了。 */
+    function idecProbeTick() {
+      if (runtime.idecProbeDone === true) return
+      let codes = []
+      try {
+        codes = Array.from(document.querySelectorAll('code'))
+      } catch (error) {
+        return
+      }
+      const found = codes.filter(node => node.closest('pre') === null
+        && node.closest('[data-chat-flow]') === null
+        && node.closest('[class*="dsha-"]') === null)
+      if (found.length === 0) return
+      let first = null
+      let background = ''
+      for (const node of found.slice(0, 60)) {
+        let color = ''
+        try { color = String(window.getComputedStyle(node).backgroundColor || '') } catch (error) { color = '' }
+        if (isGreenish(color)) { first = node; background = color; break }
+      }
+      /* 还没出现浅绿底的那种：什么都不写，下一拍再看（不算「跑过」）。 */
+      if (first === null) return
+      runtime.idecProbeDone = true
+      const chain = []
+      let node = first
+      for (let depth = 0; depth < 7 && node !== null && node !== undefined && node !== document.body; depth += 1) {
+        chain.push(probeDescribe(node))
+        node = node.parentElement
+      }
+      logLine(probeLine(PLUGIN_VERSION, found.length, background, chain))
+    }
+
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
     function logLine(text) {
       try {
@@ -5914,7 +5994,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.130.0'
+    const PLUGIN_VERSION = '0.130.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7614,6 +7694,12 @@ window.__ModuleLoader__.load({
           /* 回执配对别跟脏标记绑死：聊天流的节点被换掉、或者锚点那一拍刚好没有变化，
              都会让批注「一直蓝着不收绿」。它自己会先判有没有待回复的批注，空跑很便宜。 */
           reconcileAll()
+          /* 0.130.1 · ⑥ 探针：找到一次就永远不再跑；找不到什么都不写。 */
+          try {
+            idecProbeTick()
+          } catch (error) {
+            /* 探针失败不影响任何功能 */
+          }
         }
         tick()
         const timer = window.setInterval(tick, 1500)
@@ -9979,6 +10065,8 @@ window.__ModuleLoader__.load({
             'data-status': piece.status,
             'data-shifted': shifted === true ? '1' : undefined,
             'data-mark': piece.mark,
+            /* 0.130.1：高亮能点开线程卡，但以前看不出来能点——给个提示。 */
+            title: piece.mark === undefined || piece.mark === null || piece.mark === '__pending__' ? undefined : '点开看这条批注',
             style: marked,
           }, content)
         })
@@ -11045,6 +11133,8 @@ window.__ModuleLoader__.load({
         writeBackDocFor, docForSession, docBlocksNow,
         /* 0.129 · UI ④ 冒烟 */
         AnnotateSurfaceView: AnnotateSurface,
+        /* 0.130.1 · ⑥ 探针 */
+        probeDescribe, probeLine, isGreenish,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
