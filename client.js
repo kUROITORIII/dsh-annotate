@@ -2507,20 +2507,34 @@ window.__ModuleLoader__.load({
       return line.length <= 400 ? line : line.slice(0, 399) + '…'
     }
 
-    /** 纯函数：一个计算后的颜色（rgb / rgba）是不是「偏绿、且不透明」——要找的就是那个浅绿底的行内代码。 */
-    function isGreenish(cssColor) {
-      const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)/u.exec(String(cssColor === undefined || cssColor === null ? '' : cssColor))
-      if (m === null) return false
-      const r = Number(m[1])
-      const g = Number(m[2])
-      const b = Number(m[3])
-      const a = m[4] === undefined ? 1 : Number(m[4])
-      if (!(a > 0.02)) return false
-      return g >= r + 10 && g >= b + 5
+    /* 0.130.4：把关从「背景偏绿」改成「形状 + 归属」。
+       0.130.1 的「偏绿」只在浅色主题成立；深色主题下 better-sidebar 预览里的行内代码是深灰小药丸，探针一次都不跑（2026-11-29 实测）。
+       DOM 层级与主题无关，抓到结构就够写选择器。 */
+
+    /** 纯函数：计算后的背景色是不是「看得见」（不是透明）。 */
+    function hasVisibleBackground(cssColor) {
+      const text = String(cssColor === undefined || cssColor === null ? '' : cssColor).trim()
+      if (text === '' || text === 'transparent') return false
+      const m = /rgba?\(\s*[\d.]+[,\s]+[\d.]+[,\s]+[\d.]+(?:[,\s/]+([\d.]+%?))?\s*\)/u.exec(text)
+      if (m === null) return true
+      if (m[1] === undefined) return true
+      const alpha = m[1].endsWith('%') ? Number(m[1].slice(0, -1)) / 100 : Number(m[1])
+      return alpha > 0.02
     }
 
-    /** 这一页里有没有「不在 pre 里、不在聊天流里、不在我们自己面板里、背景偏绿」的行内代码；找到第一个就写一行，然后永远不再跑。
-        只认偏绿的：别的界面（侧聊、别的插件）里也可能有行内代码，先撞上它们就会记错对象、而且再也不跑了。 */
+    /** 纯函数：像不像一颗行内代码「药丸」——有看得见的背景，或者有圆角。深色 / 浅色主题都成立。 */
+    function looksLikeCodePill(backgroundColor, borderRadius) {
+      const radius = parseFloat(String(borderRadius === undefined || borderRadius === null ? '' : borderRadius))
+      return hasVisibleBackground(backgroundColor) || (Number.isFinite(radius) && radius > 0)
+    }
+
+    /** 纯函数：祖先的 class 里有没有「预览 / Markdown 正文容器」的特征（大小写不敏感；带哈希前缀的类名也认，如 bdiHEa_mdBody）。 */
+    function classLooksLikePreview(className) {
+      return /markdown|md[-_]?body|mdbody|preview|prose|viewer/iu.test(String(className === undefined || className === null ? '' : className))
+    }
+
+    /** 这一页里有没有「不在 pre 里、不在聊天流里、不在我们自己面板里、长得像药丸、且祖先里有预览容器」的行内代码；
+        找到第一个就写一行，然后永远不再跑。找不到什么都不写、下一拍再看（不算「跑过」）。 */
     function idecProbeTick() {
       if (runtime.idecProbeDone === true) return
       let codes = []
@@ -2535,13 +2549,43 @@ window.__ModuleLoader__.load({
       if (found.length === 0) return
       let first = null
       let background = ''
+      /* 兜底：预览容器的类名不一定含 markdown / preview 这些字（它是构建时加哈希的）。
+         连续 20 拍（约 30 秒）都有「药丸」、却没有一个在可认的预览容器里，就记第一颗药丸，并标 fallback=1 让人核对。 */
+      let pill = null
+      let pillBackground = ''
       for (const node of found.slice(0, 60)) {
         let color = ''
-        try { color = String(window.getComputedStyle(node).backgroundColor || '') } catch (error) { color = '' }
-        if (isGreenish(color)) { first = node; background = color; break }
+        let radius = ''
+        try {
+          const cs = window.getComputedStyle(node)
+          color = String(cs.backgroundColor || '')
+          radius = String(cs.borderTopLeftRadius || cs.borderRadius || '')
+        } catch (error) {
+          continue
+        }
+        if (looksLikeCodePill(color, radius) !== true) continue
+        if (pill === null) { pill = node; pillBackground = color }
+        /* 往上 8 层里要有「预览 / Markdown 正文容器」的类名特征：排除侧聊、别的插件里的行内代码。 */
+        let up = node.parentElement
+        let inPreview = false
+        for (let depth = 0; depth < 8 && up !== null && up !== document.body; depth += 1) {
+          if (classLooksLikePreview(typeof up.className === 'string' ? up.className : '')) { inPreview = true; break }
+          up = up.parentElement
+        }
+        if (inPreview !== true) continue
+        first = node
+        background = color
+        break
       }
-      /* 还没出现浅绿底的那种：什么都不写，下一拍再看（不算「跑过」）。 */
-      if (first === null) return
+      let fallback = false
+      if (first === null) {
+        if (pill === null) return
+        runtime.idecProbePillTicks = (runtime.idecProbePillTicks || 0) + 1
+        if (runtime.idecProbePillTicks < 20) return
+        first = pill
+        background = pillBackground
+        fallback = true
+      }
       runtime.idecProbeDone = true
       const chain = []
       let node = first
@@ -2549,7 +2593,7 @@ window.__ModuleLoader__.load({
         chain.push(probeDescribe(node))
         node = node.parentElement
       }
-      logLine(probeLine(PLUGIN_VERSION, found.length, background, chain))
+      logLine(probeLine(PLUGIN_VERSION + (fallback ? ' fallback=1' : ''), found.length, background, chain))
     }
 
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
@@ -5994,7 +6038,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.130.3'
+    const PLUGIN_VERSION = '0.130.4'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -11134,7 +11178,7 @@ window.__ModuleLoader__.load({
         /* 0.129 · UI ④ 冒烟 */
         AnnotateSurfaceView: AnnotateSurface,
         /* 0.130.1 · ⑥ 探针 */
-        probeDescribe, probeLine, isGreenish,
+        probeDescribe, probeLine, hasVisibleBackground, looksLikeCodePill, classLooksLikePreview,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
