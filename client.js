@@ -6410,7 +6410,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.134.3'
+    const PLUGIN_VERSION = '0.134.4'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10036,71 +10036,6 @@ window.__ModuleLoader__.load({
         document.addEventListener('mouseup', onUp, true)
         return () => document.removeEventListener('mouseup', onUp, true)
       }, [open])
-
-      /* 0.134.3 · [diag-sel] 一次性诊断（**下一版整段删掉**）：划句工具条在某些环境里不出，查是上面 onUp 的哪一个 return。
-         只读：不改任何状态；只在「按下后移动超过 4px 再松开」（拖选）时记；每个会话每种面板最多 6 行；只记结构，不记正文和选中内容。
-         不挂在 open 上：面板没开时上面的监听根本没注册，这一点本身也要能看出来（open=0）。 */
-      React.useEffect(() => {
-        const mode = embedded ? 'tab' : (wide ? 'wide' : 'float')
-        let down = null
-        const onDownDiag = (event) => {
-          const target = event.target
-          const body = bodyRef.current
-          down = { x: event.clientX, y: event.clientY, inBody: body !== null && target instanceof Node && body.contains(target) }
-        }
-        const onUpDiag = (event) => {
-          const from = down
-          down = null
-          if (from === null || Math.abs(event.clientX - from.x) + Math.abs(event.clientY - from.y) <= 4) return
-          window.setTimeout(() => {
-            try {
-              runtime.diagSel = runtime.diagSel || {}
-              const key = (sessionTail(String(sessionId || '')) || 'none') + ':' + mode
-              const used = runtime.diagSel[key] || 0
-              if (used >= 6) return
-              runtime.diagSel[key] = used + 1
-              const parts = ['[diag-sel]', 'n=' + String(used + 1), 'mode=' + mode, 'open=' + (open ? '1' : '0'), 'downInBody=' + (from.inBody ? '1' : '0')]
-              const body = bodyRef.current
-              parts.push('body=' + (body === null ? '0' : '1'))
-              const selection = window.getSelection()
-              const ranges = selection === null ? 0 : selection.rangeCount
-              parts.push('collapsed=' + (selection === null ? '-' : (selection.isCollapsed ? '1' : '0')), 'ranges=' + String(ranges))
-              let verdict = ''
-              if (body === null) verdict = 'no-body'
-              if (verdict === '' && (selection === null || selection.isCollapsed === true || ranges === 0)) verdict = 'no-selection'
-              if (selection !== null && ranges > 0) {
-                const range = selection.getRangeAt(0)
-                const start = range.startContainer
-                parts.push('startType=' + (start.nodeType === 3 ? 'Text' : (start.nodeType === 1 ? 'Element' : String(start.nodeType))), 'startName=' + String(start.nodeName))
-                parts.push('len=' + String(selection.toString().length))
-                const anchor = start.nodeType === 1 ? start : start.parentElement
-                parts.push('anchorName=' + (anchor === null ? '-' : anchor.nodeName))
-                const blockElement = anchor === null ? null : anchor.closest('[data-block]')
-                parts.push('closestBlock=' + (blockElement === null ? '-' : String(blockElement.getAttribute('data-block'))))
-                if (blockElement !== null) {
-                  const inBody = body !== null && body.contains(blockElement)
-                  parts.push('inBody=' + (inBody ? '1' : '0'), 'endInBlock=' + (blockElement.contains(range.endContainer) ? '1' : '0'))
-                  if (verdict === '' && !inBody) verdict = 'not-in-body'
-                  const picked = offsetsInBlock(blockElement)
-                  parts.push('offsets=' + (picked === null ? 'null' : String(picked.start) + '-' + String(picked.end)))
-                  if (verdict === '' && picked === null) verdict = 'no-offsets'
-                } else if (verdict === '') {
-                  verdict = 'no-block'
-                }
-              }
-              if (verdict === '') verdict = 'ok'
-              parts.push('verdict=' + verdict)
-              logLine(parts.join(' ').slice(0, 400))
-            } catch (error) { /* 诊断失败不影响任何东西 */ }
-          }, 0)
-        }
-        document.addEventListener('mousedown', onDownDiag, true)
-        document.addEventListener('mouseup', onUpDiag, true)
-        return () => {
-          document.removeEventListener('mousedown', onDownDiag, true)
-          document.removeEventListener('mouseup', onUpDiag, true)
-        }
-      }, [open, sessionId, embedded, wide])
 
       /* 线程卡：点卡片外面就关（点另一条批注除外，那是要换一张卡）。 */
       React.useEffect(() => {
