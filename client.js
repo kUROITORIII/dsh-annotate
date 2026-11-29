@@ -2856,6 +2856,15 @@ window.__ModuleLoader__.load({
       return Object.prototype.hasOwnProperty.call(STATUS_LABEL, key) ? STATUS_LABEL[key] : key
     }
 
+    /** 0.135 · 这条 md 批注挂在一个表格块上（按卡片对着的那份文档的 blocks[blockIndex] 判）。 */
+    function tableEntryOf(entry, doc) {
+      if (entry === null || entry === undefined || doc === null || doc === undefined || !Array.isArray(doc.blocks)) return false
+      if (entry.locator !== null && entry.locator !== undefined && entry.locator.kind !== undefined && entry.locator.kind !== 'md') return false
+      const index = typeof entry.blockIndex === 'number' ? entry.blockIndex : -1
+      const block = index >= 0 ? doc.blocks[index] : undefined
+      return block !== undefined && block !== null && block.kind === 'table'
+    }
+
     /** 0.133.5 · 「只看当前文档」：这条批注挂在这份文档上（ref.fileKey 或 docKey 任一对上）。主对话批注、key 为空都算不在。 */
     function entryOnDoc(entry, docKey) {
       if (entry === null || entry === undefined || entry.target !== 'doc') return false
@@ -3257,6 +3266,12 @@ window.__ModuleLoader__.load({
       const list = Array.isArray(blocks) ? blocks : []
       for (const block of list) {
         const text = block === null || block === undefined ? '' : block.text
+        /* 0.135：表格块先按「格之间 ` | `、行之间换行」的纯文本找（跨格、跨行、带行内格式的格子都认得出），
+           再退回原文（md 源码）找，两边任一命中都算还在。 */
+        if (block !== null && block !== undefined && block.kind === 'table') {
+          const plain = tablePlainText(block)
+          if (plain !== '' && (plain.indexOf(needle) >= 0 || fuzzyQuoteInBlock(plain, needle) !== null)) return true
+        }
         if (typeof text !== 'string' || text === '') continue
         if (text.indexOf(needle) >= 0) return true
         if (fuzzyQuoteInBlock(text, needle) !== null) return true
@@ -6410,7 +6425,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.134.4'
+    const PLUGIN_VERSION = '0.135.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -6926,6 +6941,106 @@ window.__ModuleLoader__.load({
       }
       return rows
     }
+
+    /* ---------------------------------------------------------------- 0.135 · md 表格可批注 */
+    /*
+     * 表格块的「纯文本」：各格的显示文字（去掉行内格式记号），格之间 ` | `、行之间换行，表头在前。
+     * 正文行按表头宽度补齐 / 截断——和 renderBlock 画表格的规则一致。
+     * 这一份是表格块的唯一口径：批注偏移（startChar / endChar）、引文、高亮、查找、失效判定、挪位全用它。
+     * DOM 一侧（tableDomText / tablePointOffset）按同一规则从屏幕上的格子算，两边逐字一致。
+     */
+    const TABLE_CELL_SEP = ' | '
+    const TABLE_ROW_SEP = '\n'
+
+    /** 表格块的格子：[[{ text, runs, head }]]，行内格式按 parseInlineRuns 解析。 */
+    function tableCellsOf(block) {
+      const rows = tableRowsOf(block)
+      if (rows.length === 0) return []
+      const width = rows[0].length
+      return rows.map((row, r) => Array.from({ length: width }, (_, c) => {
+        const raw = row[c]
+        const runs = parseInlineRuns(String(raw === undefined || raw === null ? '' : raw))
+        return { text: runsText(runs), runs, head: r === 0 }
+      }))
+    }
+
+    /** 表格块的纯文本（见上）。 */
+    function tablePlainText(block) {
+      return tableCellsOf(block).map(row => row.map(cell => cell.text).join(TABLE_CELL_SEP)).join(TABLE_ROW_SEP)
+    }
+
+    /** 任一块的「批注用纯文本」：表格块走 tablePlainText，其余照旧用 block.text。 */
+    function blockTextOf(block) {
+      if (block === null || block === undefined) return ''
+      if (block.kind === 'table') return tablePlainText(block)
+      return typeof block.text === 'string' ? block.text : ''
+    }
+
+    /**
+     * 把块级区间 [from, to) 切到每一格：返回 [[{ start, ranges:[{ ...range, from, to }] }]]，
+     * start 是这一格在 tablePlainText 里的起点，ranges 已换成格内偏移；分隔符上的部分自然落空。
+     */
+    function tableRangesByCell(cells, ranges) {
+      const out = []
+      let cursor = 0
+      cells.forEach((row, r) => {
+        const line = []
+        row.forEach((cell, c) => {
+          const start = cursor
+          const end = start + cell.text.length
+          const own = []
+          for (const range of Array.isArray(ranges) ? ranges : []) {
+            const from = Math.max(range.from, start)
+            const to = Math.min(range.to, end)
+            if (to > from) own.push({ ...range, from: from - start, to: to - start })
+          }
+          line.push({ start, ranges: own })
+          cursor = end + (c < row.length - 1 ? TABLE_CELL_SEP.length : 0)
+        })
+        out.push(line)
+        if (r < cells.length - 1) cursor += TABLE_ROW_SEP.length
+      })
+      return out
+    }
+
+    /** 屏幕上的表格（<table>）按同一规则拼出来的纯文本。 */
+    function tableDomText(table) {
+      return Array.from(table.rows).map(row => Array.from(row.cells).map(cell => String(cell.textContent || '')).join(TABLE_CELL_SEP)).join(TABLE_ROW_SEP)
+    }
+
+    /** DOM 里的一个点（node, offset）在 tableDomText 里的偏移：格内按文字数，格外（格与格之间）落到下一格的起点。 */
+    function tablePointOffset(table, node, offset) {
+      let acc = 0
+      const rows = Array.from(table.rows)
+      for (let r = 0; r < rows.length; r += 1) {
+        const cells = Array.from(rows[r].cells)
+        for (let c = 0; c < cells.length; c += 1) {
+          const cell = cells[c]
+          const whole = document.createRange()
+          whole.selectNodeContents(cell)
+          const where = whole.comparePoint(node, offset)
+          if (where < 0) return acc
+          if (where === 0) {
+            const before = document.createRange()
+            before.setStart(cell, 0)
+            before.setEnd(node, offset)
+            return acc + before.toString().length
+          }
+          acc += String(cell.textContent || '').length
+          if (c < cells.length - 1) acc += TABLE_CELL_SEP.length
+        }
+        if (r < rows.length - 1) acc += TABLE_ROW_SEP.length
+      }
+      return acc
+    }
+
+    /** 这个块元素是不是表格块（外层 .dsha-doc-table-wrap 带 data-block-kind="table"），是就返回里面的 <table>。 */
+    function tableOfBlockElement(blockElement) {
+      if (blockElement === null || blockElement === undefined || typeof blockElement.getAttribute !== 'function') return null
+      if (blockElement.getAttribute('data-block-kind') !== 'table') return null
+      const table = blockElement.querySelector('table')
+      return table === null || table === undefined ? null : table
+    }
     /** 是不是 |---|---| 这种分隔行（允许 :---: 对齐）。 */
     function isTableDivider(line) {
       const text = String(line).trim()
@@ -7099,6 +7214,9 @@ window.__ModuleLoader__.load({
     /** 段落的纯文本：右上角那个批注数标记（.dsha-block-mark）不是正文，量偏移时得剔掉。 */
     function blockPlainText(blockElement) {
       try {
+        /* 0.135：表格块按「格之间 ` | `、行之间换行」拼，和 tablePlainText 同一口径。 */
+        const table = tableOfBlockElement(blockElement)
+        if (table !== null) return tableDomText(table)
         const copy = blockElement.cloneNode(true)
         for (const badge of copy.querySelectorAll('.dsha-block-mark')) badge.remove()
         return typeof copy.textContent === 'string' ? copy.textContent : ''
@@ -7186,6 +7304,21 @@ window.__ModuleLoader__.load({
           ? range.startContainer
           : range.startContainer.parentElement
         if (startElement !== null && startElement.closest('.dsha-block-mark') !== null) return null
+        /* 0.135：表格块——偏移按 tablePlainText 的口径算（格之间 ` | `、行之间换行），允许跨格；
+           引文取同一口径的切片，不用 selection.toString()（浏览器会拼成制表符）。仍不跨块。 */
+        const table = tableOfBlockElement(blockElement)
+        if (table !== null) {
+          const full = tableDomText(table)
+          const start = tablePointOffset(table, range.startContainer, range.startOffset)
+          if (!blockElement.contains(range.endContainer)) {
+            if (allowCrossBlock !== true) return null
+            return clipToBlockEnd(start, full)
+          }
+          const end = tablePointOffset(table, range.endContainer, range.endOffset)
+          const text = full.slice(start, end)
+          if (end <= start || text.trim() === '' || text.replace(/[\s|]/gu, '') === '') return null
+          return { start, end, text }
+        }
         const before = document.createRange()
         before.selectNodeContents(blockElement)
         before.setEnd(range.startContainer, range.startOffset)
@@ -7796,8 +7929,14 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'dsha-thread-send dsha-thread-export', 'data-write': verdict.indexOf('导出改后') === 0 ? '1' : '0' },
             h('span', { className: 'dsha-hint' }, verdict))
         })(),
+        /* 0.135：md 表格块上的批注只用来提问，不写回（planWriteBack 本来就拒绝表格块）——说清楚，不给按钮。 */
+        entry.target === 'doc' && tableEntryOf(entry, props.doc)
+          ? h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
+            h('span', { className: 'dsha-hint' }, '表格里的批注只用来提问，不写回'))
+          : null,
         entry.target === 'doc' && typeof entry.reply === 'string' && entry.reply.trim() !== ''
           && !(entry.locator !== null && entry.locator !== undefined && (entry.locator.kind === 'cell' || entry.locator.kind === 'text'))
+          && !tableEntryOf(entry, props.doc)
           ? h('div', { className: 'dsha-thread-send' },
             h('span', { className: 'dsha-hint' }, wbConfirm === '' ? '回答可以写进文档' : wbConfirm),
             h('div', { className: 'dsha-spacer' }),
@@ -10062,7 +10201,9 @@ window.__ModuleLoader__.load({
         const bar = state.docToolbar
         if (bar === null || bar === undefined || doc === null) return
         const block = doc.blocks[bar.blockIndex]
-        if (block === undefined) return
+        /* 0.135 · A6（硬规矩）：表格块一律不改。按 runs 改样式会把整张表压成一行纯文本，而且 local:true 会写盘。
+           工具条上的按钮已经藏了，这里再挡一层：任何路径调到这里都不许动表格。 */
+        if (block === undefined || block.kind === 'table') return
         const runs = runsOf(block)
         const covered = styleAt(runs, bar.startChar, key) && styleAt(runs, Math.max(bar.startChar, bar.endChar - 1), key)
         const next = toggleRunStyle(runs, bar.startChar, bar.endChar, key, covered !== true)
@@ -10076,6 +10217,9 @@ window.__ModuleLoader__.load({
       const applyBlockKind = (kind) => {
         const bar = state.docToolbar
         if (bar === null || bar === undefined || doc === null) return
+        /* 0.135 · A6（硬规矩）：表格块不许改块级样式（会把表格改成段落并写盘）。 */
+        const target = doc.blocks[bar.blockIndex]
+        if (target === undefined || target.kind === 'table') return
         const blocks = doc.blocks.map((item, position) => (
           position === bar.blockIndex ? { ...item, kind } : item
         ))
@@ -10159,7 +10303,8 @@ window.__ModuleLoader__.load({
         const source = viewing === null ? (store.doc === null ? [] : store.doc.blocks) : viewBlocks
         const out = []
         source.forEach((block, index) => {
-          const text = String(block === null || block === undefined || block.text === undefined ? '' : block.text)
+          /* 0.135：表格块按 tablePlainText 找，命中区间才能画在对的格子上。 */
+          const text = blockTextOf(block)
           const lower = text.toLowerCase()
           let from = lower.indexOf(query)
           while (from >= 0) {
@@ -10331,7 +10476,8 @@ window.__ModuleLoader__.load({
         const out = new Map()
         /* 看历史版时不搬：那时显示的不是 blocks 这份，搬过去只会搬错。 */
         if (viewing !== null) return out
-        const texts = blocks.map(block => (typeof block.text === 'string' ? block.text : ''))
+        /* 0.135：表格块用 tablePlainText（和偏移同一口径）。 */
+        const texts = blocks.map(block => blockTextOf(block))
         if (texts.length === 0 || !Array.isArray(marks)) return out
         marks.forEach((entry) => {
           const quote = typeof entry.quote === 'string' ? entry.quote : ''
@@ -10463,39 +10609,11 @@ window.__ModuleLoader__.load({
         if (block.kind === 'hr') {
           return h('hr', { key: 'b' + String(index), className: 'dsha-doc-hr', 'data-block': String(index) })
         }
-        /* 表格：按行列画，单元格里的粗体/内联码照旧解析。表格块暂不参与批注。 */
-        if (block.kind === 'table') {
-          const rows = tableRowsOf(block)
-          if (rows.length === 0) return h('div', { key: 'b' + String(index), className: 'dsha-doc-p' }, String(block.text === undefined ? '' : block.text))
-          const head = rows[0]
-          const body = rows.slice(1)
-          const cellOf = (text, key) => h('td', { key },
-            parseInlineRuns(String(text)).map((run, order) => h('span', {
-              key: String(order),
-              style: {
-                fontWeight: run.bold ? 700 : undefined,
-                fontFamily: run.code ? 'ui-monospace,Consolas,monospace' : undefined,
-                background: run.code ? 'var(--dsha-code-bg, rgba(127,127,127,.18))' : undefined,
-                borderRadius: run.code ? 'var(--dsha-code-radius, 3px)' : undefined,
-                padding: run.code ? '1px 3px' : undefined,
-              },
-            }, run.text)))
-          const headCell = (text, key) => h('th', { key },
-            parseInlineRuns(String(text)).map((run, order) => h('span', {
-              key: String(order),
-              style: {
-                fontWeight: 700,
-                fontFamily: run.code ? 'ui-monospace,Consolas,monospace' : undefined,
-                background: run.code ? 'var(--dsha-code-bg, rgba(127,127,127,.18))' : undefined,
-                padding: run.code ? '1px 3px' : undefined,
-              },
-            }, run.text)))
-          return h('div', { key: 'b' + String(index), className: 'dsha-doc-table-wrap' },
-            h('table', { className: 'dsha-doc-table' },
-              h('thead', null, h('tr', null, head.map((cell, order) => headCell(cell, String(order))))),
-              h('tbody', null, body.map((row, rowIndex) => h('tr', { key: String(rowIndex) },
-                head.map((ignored, order) => cellOf(row[order] === undefined ? '' : row[order], String(order))))))))
-        }
+        /* 0.135：表格块参与批注——偏移、引文、高亮都按 tablePlainText 的口径（格之间 ` | `、行之间换行）。
+           空表格（拆不出行）照旧退回一段纯文本，不带 data-block，不能批注。 */
+        const isTable = block.kind === 'table'
+        if (isTable && tableRowsOf(block).length === 0) return h('div', { key: 'b' + String(index), className: 'dsha-doc-p' }, String(block.text === undefined ? '' : block.text))
+        const blockText = blockTextOf(block)
         /* 高亮前先核对原句：整篇重导、编辑改字之后旧的偏移会挂到别的句子上。
            对不上就在这一段里反查，唯一命中才纠正；多处命中或找不到就不画区间（段右角标记还在）。 */
         const ranges = (readOnly || editing) ? [] : placedMarks
@@ -10505,16 +10623,16 @@ window.__ModuleLoader__.load({
             let from = typeof entry.startChar === 'number' ? entry.startChar : 0
             let to = typeof entry.endChar === 'number' ? entry.endChar : 0
             let shifted = false
-            if (quote !== '' && block.text.slice(from, to) !== quote) {
-              const at = block.text.indexOf(quote)
-              if (at >= 0 && block.text.indexOf(quote, at + 1) < 0) {
+            if (quote !== '' && blockText.slice(from, to) !== quote) {
+              const at = blockText.indexOf(quote)
+              if (at >= 0 && blockText.indexOf(quote, at + 1) < 0) {
                 from = at
                 to = at + quote.length
                 shifted = true
               } else {
                 /* 逐字对不上：用「最长公共子串」当锚点，把区间落在被改的那句上
                    （以前用模糊匹配的原始跨度，常常长一倍，整段都被涂橙——2026-11-26 用户反馈）。 */
-                const anchored = anchorSpanFor(block.text, quote)
+                const anchored = anchorSpanFor(blockText, quote)
                 if (anchored !== null) {
                   from = anchored.from
                   to = anchored.to
@@ -10526,7 +10644,7 @@ window.__ModuleLoader__.load({
                   return {
                     id: entry.id,
                     from: moved.from,
-                    to: Math.min(block.text.length, moved.from + widths),
+                    to: Math.min(blockText.length, moved.from + widths),
                     status: entry.status,
                     shifted: true,
                   }
@@ -10557,7 +10675,7 @@ window.__ModuleLoader__.load({
             })
           })
         }
-        const pieces = composePieces(block, ranges)
+        const pieces = isTable ? [] : composePieces(block, ranges)
         /* 「这段文字被改过」按**区间表**判定，不再依赖 piece.shifted 透传：
            只要某条批注在这个块里的 from/to 与它记录的偏移不一致（或它落进了模糊匹配分支），
            就算改过 —— 这是最后一道保险，前面几层任何一层丢了标记都能兜住。 */
@@ -10574,7 +10692,7 @@ window.__ModuleLoader__.load({
           const storedTo = typeof owner.endChar === 'number' ? owner.endChar : 0
           if (quote !== '' && (range.from !== storedFrom || range.to !== storedTo)) shiftedIds.add(range.id)
         }
-        const children = pieces.map(piece => {
+        const pieceNode = (piece) => {
           const style = {
             fontWeight: piece.style.bold ? 700 : undefined,
             fontStyle: piece.style.italic ? 'italic' : undefined,
@@ -10618,7 +10736,21 @@ window.__ModuleLoader__.load({
             title: piece.mark === undefined || piece.mark === null || piece.mark === '__pending__' ? undefined : '点开看这条批注',
             style: marked,
           }, content)
-        })
+        }
+        const children = pieces.map(pieceNode)
+        /* 0.135：表格——把块级区间切到每一格，每格用自己的 runs 切片、复用同一个 pieceNode 画高亮；
+           外层带 data-block（拖选 / 右键能定位到块）+ data-block-kind="table"（offsetsInBlock / blockPlainText 按表格口径算），角标照旧挂在块尾。 */
+        if (isTable) {
+          const cells = tableCellsOf(block)
+          const byCell = tableRangesByCell(cells, ranges)
+          const cellNode = (cell, r, c) => h(cell.head ? 'th' : 'td', { key: String(c) },
+            composePieces({ runs: cell.runs, text: cell.text }, byCell[r][c].ranges).map(pieceNode))
+          const tableEl = h('table', { key: 'table', className: 'dsha-doc-table' },
+            h('thead', null, h('tr', null, cells[0].map((cell, c) => cellNode(cell, 0, c)))),
+            h('tbody', null, cells.slice(1).map((row, i) => h('tr', { key: String(i) }, row.map((cell, c) => cellNode(cell, i + 1, c))))))
+          return h('div', { key: 'b' + String(index), className: 'dsha-doc-table-wrap', 'data-block': String(index), 'data-block-kind': 'table' },
+            kidsOf(block, index, [tableEl]))
+        }
         const tag = block.kind === 'h1' ? 'h1'
           : block.kind === 'h2' ? 'h2'
             : block.kind === 'h3' ? 'h3'
@@ -11406,9 +11538,10 @@ window.__ModuleLoader__.load({
             },
           },
             h('button', { type: 'button', className: 'dsha-tb dsha-tb-primary', onClick: () => openFromToolbar('edit') }, '批注'),
-            /* 看历史版时只给批注和复制：改样式会写到最新那份身上。 */
-            viewing === null ? h('span', { className: 'dsha-tb-sep' }) : null,
-            viewing === null
+            /* 看历史版时只给批注和复制：改样式会写到最新那份身上。
+               0.135：表格块上也只给批注和复制（格式按钮会把表格改坏）。 */
+            viewing === null && currentKind !== 'table' ? h('span', { className: 'dsha-tb-sep' }) : null,
+            viewing === null && currentKind !== 'table'
               ? h('div', { className: 'dsha-tb-group' },
                 [['bold', 'B'], ['italic', 'I'], ['strike', 'S'], ['code', '<>']].map(([key, label]) => h('button', {
                   key,
@@ -11418,8 +11551,8 @@ window.__ModuleLoader__.load({
                   onClick: () => applyInline(key),
                 }, label)))
               : null,
-            viewing === null ? h('span', { className: 'dsha-tb-sep' }) : null,
-            viewing === null
+            viewing === null && currentKind !== 'table' ? h('span', { className: 'dsha-tb-sep' }) : null,
+            viewing === null && currentKind !== 'table'
               ? h('div', { className: 'dsha-tb-group' },
                 [['p', '正文'], ['h1', 'H1'], ['h2', 'H2'], ['h3', 'H3']].map(([kind, label]) => h('button', {
                   key: kind,
@@ -11763,6 +11896,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
+        composePieces, parseInlineRuns, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

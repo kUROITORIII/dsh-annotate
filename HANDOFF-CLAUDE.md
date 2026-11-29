@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.134.4**（2026-11-29 这一轮从 0.124.1 做到这里，详见 CHANGELOG） |
+| 版本 | **0.135.0**（2026-11-29 这一轮从 0.124.1 做到这里，详见 CHANGELOG） |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **764/764** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **787/787** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
@@ -22,7 +22,7 @@
 - **待真机验收**（DSH 侧负责）：0.133.8 的胶囊已经按像素坐实（深色、浅色的字色都和预期逐位一致）；灰色胶囊的浅色取样框还要修。0.133.9 的「下载跳过清单」按钮，需要一次带跳过的导出。
 - **观察到、还没动的**：每日快照 `_backup/<尾巴>-<日期>/`（0.123）会删掉 7 天以前的快照，和「不许删用户文件」的规矩冲突。是不是改成挪进 `_trash`，要用户定。
 - **`fs.access` 预检还剩几处**（index.js 约 308 / 1727 / 1778 / 1813 / 1931 行）：都只在读文件或判断路径时用，catch 一律当「不存在」处理，最坏结果是把别的错误报成「不存在」，**不会覆盖数据**。写盘路径上会覆盖的三处（时间戳备份、挪 `_trash`、`.bak`）0.134.1 和 0.134.2 已经改成 `COPYFILE_EXCL`。以后新写「先查在不在、再写」的代码，一律改用 EXCL / EEXIST，不再预检。
-- **md 表格目前完全不能批注**（0.134.4 查清）：外层 `.dsha-doc-table-wrap` 没有 `data-block`，所以拖选（划句浮层）和右键批注都拿不到块。这是当前设计；要支持，就单独立项，见 FORMAT.md「划句浮层什么时候出现」。csv / xlsx 的表格视图另有入口（`data-cell`，右键写批注），不受影响。
+- **md 表格批注**：0.135.0 起可以批注，只问不写回，规则见 FORMAT.md「Markdown 表格里的批注」。**下一轮 0.136 是「写回某一格」**：locator 要加 `cell:{row,col}`、md 源码级替换、`|` 转义、对齐行保护。那是契约变化，要单独评估，见 `docs/PLAN-md-table-annotate.md` 方案 B。改之前记住：表格块上的格式按钮和 `applyInline` / `applyBlockKind` 必须继续挡住（A6）。
 - 阴影在浅色主题下偏重（审计 P5），约定先不动。审计表在 `.lab\light-theme-audit-0.133.md`。
 
 Node 用 DSH 自带的：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`
