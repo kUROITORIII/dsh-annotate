@@ -6451,7 +6451,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.6'
+    const PLUGIN_VERSION = '0.136.7'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7126,7 +7126,8 @@ window.__ModuleLoader__.load({
         runtime.diagBar = runtime.diagBar || {}
         const key = sessionTail(String(sessionId || '')) || 'none'
         const used = runtime.diagBar[key] || 0
-        if (used >= 6) return
+        /* 0.136.7：6 → 20，连拖 6 次（每次 up + set，藏着的实例还有 skip-clear）不够记。 */
+        if (used >= 20) return
         runtime.diagBar[key] = used + 1
         logLine(['[diag-bar]', 'n=' + String(used + 1), ...parts].join(' ').slice(0, 400))
       } catch (error) { /* 诊断失败不影响任何东西 */ }
@@ -9894,7 +9895,9 @@ window.__ModuleLoader__.load({
             const els = Array.from(document.querySelectorAll('.dsha-toolbar'))
             const name = node => (node === null || node === undefined ? '-' : (String(node.tagName || '').toLowerCase()
               + (typeof node.className === 'string' && node.className.trim() !== '' ? '.' + node.className.trim().split(/\s+/u)[0] : '')))
-            const parts = ['set', 'owner=' + String(bar.owner || '-'), 'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)),
+            /* 0.136.7：坐标一律是 CSS 像素、相对窗口（getBoundingClientRect 口径），不是屏幕物理像素；乘 dpr 再加窗口位置才是屏幕上的点。 */
+            const parts = ['set', 'units=css-px,窗口内', 'dpr=' + String(window.devicePixelRatio || 1), 'sel=' + String(bar.startChar) + '-' + String(bar.endChar),
+              'owner=' + String(bar.owner || '-'), 'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)),
               'vh=' + String(window.innerHeight), 'count=' + String(els.length)]
             els.forEach((el, i) => {
               const r = el.getBoundingClientRect()
@@ -10479,8 +10482,13 @@ window.__ModuleLoader__.load({
           window.setTimeout(() => {
             const body = bodyRef.current
             if (body === null) return
+            /* 0.136.7 · [diag-bar]：可见实例每次松开鼠标记一行 up（结果 + 选区偏移），好按日志数「拖了几次、出了几次」。下一版随诊断删。 */
+            const upLine = (outcome, extra) => {
+              if (elementShown(bodyRef.current)) diagBarLine(sessionId, ['up', 'by=' + instanceRef.current, 'outcome=' + outcome, ...(extra || [])])
+            }
             const selection = window.getSelection()
             if (selection === null || selection.isCollapsed === true || selection.rangeCount === 0) {
+              upLine('empty')
               if (state.docToolbar !== null) commit({ docToolbar: null })
               return
             }
@@ -10500,14 +10508,18 @@ window.__ModuleLoader__.load({
                   'reason=' + (blockElement === null ? 'no-block' : 'not-in-my-body'), 'mode=' + (embedded ? 'tab' : (wide ? 'wide' : 'float'))])
                 return
               }
+              upLine(blockElement === null ? 'no-block' : 'not-in-my-body')
               if (bar !== null && bar !== undefined) commit({ docToolbar: null })
               return
             }
             const picked = offsetsInBlock(blockElement)
             if (picked === null) {
+              upLine('no-offsets')
               if (state.docToolbar !== null) commit({ docToolbar: null })
               return
             }
+            upLine('set', ['sel=' + String(picked.start) + '-' + String(picked.end),
+              'cell=' + (picked.cell !== undefined && picked.cell !== null ? String(picked.cell.row) + ',' + String(picked.cell.col) : '-')])
             const rect = range.getBoundingClientRect()
             const index = Number(blockElement.getAttribute('data-block'))
             commit({
