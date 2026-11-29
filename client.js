@@ -6337,7 +6337,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.1'
+    const PLUGIN_VERSION = '0.133.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8652,8 +8652,14 @@ window.__ModuleLoader__.load({
           /* 左键：状态列弹候选值（点一下换掉）；其它列只选中。右键开批注框，双击改值。 */
           onClick: (event) => {
             setSelected(String(r) + ':' + String(c))
+            /* 0.133.2：同一个状态格再点一下就收起（和常见下拉一致）；点另一格照旧换成那格的浮层。 */
+            if (picker !== null && picker.r === r && picker.c === c) {
+              setPicker(null)
+              return
+            }
+            /* 只有状态列弹候选值（optionsOfColumn 对非状态列回 []，不是 null，以前普通格也会弹一个空浮层）。 */
             const quick = optionsOfColumn(c)
-            if (r === 0 || quick === null || formula !== '') return
+            if (r === 0 || statusCell !== true || formula !== '') return
             const rect = event.currentTarget.getBoundingClientRect()
             setPicker({ r, c, value: value, options: quick, x: rect.left, y: rect.bottom + 4 })
           },
