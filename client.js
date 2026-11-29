@@ -335,6 +335,10 @@ window.__ModuleLoader__.load({
 .dsha-dot[data-status="queued"]{background:rgba(140,140,150,.8)}
 .dsha-dot[data-status="sent"]{background:#4d6bfe}
 .dsha-dot[data-status="answered"]{background:#3cbe78}
+.dsha-dot[data-status="failed"]{background:var(--dsw-alias-state-error-primary)}
+.dsha-mark[data-status="failed"]{background:rgba(255,92,92,.42)}
+.dsha-card[data-status="failed"]{border-color:rgba(255,120,120,.55)}
+.dsha-fail{font-size:11.5px;line-height:1.55;color:var(--dsw-alias-state-error-primary)}
 /* 卡片收紧（2026-11-27）：引文 1 行、批注与回复各 3 行，长内容点「展开全部」。 */
 .dsha-card-quote{-webkit-line-clamp:1}
 .dsha-card-note{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
@@ -2417,7 +2421,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 批注状态 → 导出里给人看的中文。 */
-    const STATUS_LABEL = { queued: '待发送', sent: '已发送', answered: '已回复', resolved: '已解决' }
+    const STATUS_LABEL = { queued: '待发送', sent: '已发送', answered: '已回复', resolved: '已解决', failed: '没发出去' }
 
     /** 这条批注是不是挂在这份文件的单元格上（先认 ref.fileKey，旧条目认 docKey）。 */
     function isCellAnnotationOf(entry, docKey) {
@@ -2873,6 +2877,26 @@ window.__ModuleLoader__.load({
       return { item, downgraded: decided.downgraded }
     }
 
+    /**
+     * 0.124 · A3：把「没发出去」的批注放回待发送，下次点发送时会重新进批次。
+     * 发送相关的记账字段（sentAt / sentBatch / slot / sentTail / failNote）一并清掉，
+     * 否则下一次配对会拿旧的 sentTail 去认领别人的回复。
+     */
+    function resendAnnotation(sessionId, id) {
+      const next = itemsOf(sessionId).map((entry) => {
+        if (entry.id !== id) return entry
+        const fresh = { ...entry, status: 'queued' }
+        delete fresh.sentAt
+        delete fresh.sentBatch
+        delete fresh.slot
+        delete fresh.sentTail
+        delete fresh.failedAt
+        delete fresh.failNote
+        return fresh
+      })
+      putItems(sessionId, next)
+    }
+
     function removeAnnotation(sessionId, id) {
       const list = itemsOf(sessionId)
       const index = list.findIndex(entry => entry.id === id)
@@ -3085,6 +3109,64 @@ window.__ModuleLoader__.load({
       return true
     }
 
+    /** 这个锚点之后、下一条用户消息之前，有没有「回合失败」节点。返回失败种类或 null。 */
+    function failureAfter(flow, anchor) {
+      if (flow === null || flow === undefined || anchor === null || anchor === undefined) return null
+      let boundary = null
+      try {
+        for (const holder of flow.querySelectorAll('[data-chat-flow-kind]')) {
+          const kind = String(holder.getAttribute('data-chat-flow-kind') || '')
+          if (USER_KINDS.indexOf(kind) < 0) continue
+          if (anchor.contains(holder)) continue
+          if ((anchor.compareDocumentPosition(holder) & 4) !== 4) continue
+          boundary = holder
+          break
+        }
+      } catch (error) {
+        boundary = null
+      }
+      let found = null
+      try {
+        for (const node of flow.querySelectorAll('[data-chat-flow-kind="turn-error"], [data-chat-flow-kind="turn-max-tokens"]')) {
+          if (anchor.contains(node)) continue
+          if ((anchor.compareDocumentPosition(node) & 4) !== 4) continue
+          if (boundary !== null && (boundary.compareDocumentPosition(node) & 4) === 4) break
+          found = String(node.getAttribute('data-chat-flow-kind') || 'turn-error')
+          break
+        }
+      } catch (error) {
+        found = null
+      }
+      return found
+    }
+
+    /** 失败种类 → 卡片上那句人话。 */
+    function failureNote(kind) {
+      if (kind === 'turn-max-tokens') return '这一轮被长度上限截断了，没有得到回复。可以点「重发」。'
+      return '这一轮出错了，没有得到回复。可以点「重发」。'
+    }
+
+    /**
+     * 0.124 · A3：把「已发送但这一轮失败了」的批注标成 failed。
+     * 只认「这条批注自己的锚点之后、下一条用户消息之前」的失败节点，避免把别人的错误算到它头上。
+     * @returns {Map<string, string>} 批注 id → 失败种类
+     */
+    function failedSent(sessionId, flow, sent) {
+      const out = new Map()
+      if (flow === null || flow === undefined || Array.isArray(sent) !== true) return out
+      for (const entry of sent) {
+        const tail = typeof entry.sentTail === 'string' ? entry.sentTail : ''
+        if (tail === '') continue
+        let anchor = anchorOf(flow, tail)
+        if (anchor === null && tail.length > 12) anchor = anchorOf(flow, tail.slice(-12))
+        if (anchor === null) continue
+        const kind = failureAfter(flow, anchor)
+        if (kind === null) continue
+        out.set(entry.id, kind)
+      }
+      return out
+    }
+
     function reconcileReplies(sessionId) {
       const flow0 = document.querySelector('[data-chat-flow]')
       if (flow0 !== null) adoptManuallySent(sessionId, flow0)
@@ -3097,6 +3179,21 @@ window.__ModuleLoader__.load({
       if (sent.length === 0) return
       const flow = flow0
       if (flow === null) return
+      /* 0.124 · A3：这一轮失败了就把那批「已发送」标红（它们本来就等不到回复）。 */
+      {
+        const bad = failedSent(sessionId, flow, sent)
+        if (bad.size > 0) {
+          const nextFailed = itemsOf(sessionId).map((entry) => (
+            bad.has(entry.id)
+              ? { ...entry, status: 'failed', failedAt: Date.now(), failNote: failureNote(bad.get(entry.id)) }
+              : entry
+          ))
+          putItems(sessionId, nextFailed)
+          logLine('回合失败：' + String(bad.size) + ' 条批注标红')
+          sent = itemsOf(sessionId).filter(entry => entry.status === 'sent')
+          if (sent.length === 0) return
+        }
+      }
       /* 每条发出去的请求各留一个锚点：多批、追问同时在路上也不会互相覆盖。 */
       const queue = Array.isArray(state.sentTails) ? state.sentTails : []
       /* 队列只留最近几条（默认 4），更老的批注靠「条目自己记的 sentTail」补上 ——
@@ -4183,6 +4280,9 @@ window.__ModuleLoader__.load({
           lost
             ? h('div', { className: 'dsha-warn' }, '原文找不到了：可以在编辑器里重新划一句，把这条指过去，也可以直接删掉。')
             : null,
+          entry.status === 'failed'
+            ? h('div', { className: 'dsha-fail' }, typeof entry.failNote === 'string' && entry.failNote !== '' ? entry.failNote : failureNote('turn-error'))
+            : null,
           entry.downgraded === true
             ? h('div', { className: 'dsha-hint' }, '聊天消息只读，已按「问一句」发出')
             : null,
@@ -4208,6 +4308,15 @@ window.__ModuleLoader__.load({
                 title: '跳到文件里的这一句',
                 onClick: () => jumpToEntry(entry),
               }, '定位')
+              : null,
+            entry.status === 'failed'
+              ? h('button', {
+                type: 'button',
+                className: 'dsha-mini',
+                'data-on': '1',
+                title: '放回待发送，下次点「发送」时一起重新发出去',
+                onClick: () => resendAnnotation(sessionId, entry.id),
+              }, '重发')
               : null,
             lost
               ? h('button', {
@@ -5433,7 +5542,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.123.1'
+    const PLUGIN_VERSION = '0.124.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10356,6 +10465,8 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
+        /* 0.124 · A3：失败回合标红的判据与文案 */
+        failureAfter, failureNote, failedSent, resendAnnotation,
         libOf: (sid) => libOf(sid),
         stateOf: () => state,
       },
