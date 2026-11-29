@@ -341,6 +341,61 @@ async function pickName(dir, wanted) {
 }
 
 /** 写一份文档：进 `<root>/<会话尾8位>/<标题>.md`，返回落点。 */
+/* ------------------------------------------------ 0.136.1 · md 写盘：先留 .md.bak，再原子写 */
+/*
+ * 以前 saveDoc / writeDoc 都是直接 fs.writeFile 覆盖 .md：没有备份；写到一半出错，原文件就是半截。
+ * 现在：
+ *   ① 文件已存在时，先用 COPYFILE_EXCL 拷一份 `<名>.md.bak`（第一次写之前的原件，只留最早那份；已存在就跳过，绝不覆盖）。
+ *      拷不出来不拦写盘，只把原因回给调用方记日志（和 0.134.2 的 bakError 一个口径）。
+ *   ② 原子写：先写 `<名>.md.<随机>.tmp`（wx 新建）→ fsync → rename 覆盖。任何一步失败，删掉自己写的临时文件再抛错，原文件完好。
+ *      rename 在 Windows 上偶尔因为文件被别的进程短暂占用而失败（EPERM / EBUSY / EACCES），隔 60ms 重试，最多 3 次。
+ */
+const MD_RENAME_RETRIES = 3
+
+/** 原子写：临时文件（wx 新建）→ fsync → rename 覆盖；失败删掉自己的临时文件再抛错，原文件完好。data 是字符串（按 encoding）或 Buffer。 */
+async function writeFileAtomic(full, data, encoding) {
+  const tmp = full + '.' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + '.tmp'
+  let handle = null
+  try {
+    handle = await fs.open(tmp, 'wx')
+    if (typeof data === 'string') await handle.writeFile(data, encoding === undefined ? 'utf8' : encoding)
+    else await handle.writeFile(data)
+    await handle.sync()
+    await handle.close()
+    handle = null
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fs.rename(tmp, full)
+        break
+      } catch (error) {
+        const code = error === null || error === undefined ? '' : error.code
+        if (attempt >= MD_RENAME_RETRIES - 1 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error
+        await new Promise(resolve => setTimeout(resolve, 60))
+      }
+    }
+  } catch (error) {
+    if (handle !== null) {
+      try { await handle.close() } catch (closeError) { /* 忽略 */ }
+    }
+    /* 只删自己刚写的临时文件；原文件没被碰过。 */
+    try { await fs.unlink(tmp) } catch (unlinkError) { /* 没写出来就不在 */ }
+    throw error
+  }
+}
+
+async function writeMdSafely(full, text) {
+  let bakError = ''
+  try {
+    await fs.copyFile(full, full + '.bak', COPY_EXCL)
+  } catch (error) {
+    const code = error === null || error === undefined ? '' : error.code
+    /* ENOENT：原文件还不存在（新文档），不用备份；EEXIST：最早那份已经在了，跳过。 */
+    if (code !== 'ENOENT' && code !== 'EEXIST') bakError = error instanceof Error ? error.message : String(error)
+  }
+  await writeFileAtomic(full, text, 'utf8')
+  return { bakError }
+}
+
 async function saveDoc(root, sessionId, title, text, fileName, tailHint) {
   /* tailHint：文档是从某个会话目录读来的，就写回那个目录。
      以前只按 sid 落目录，sid 一旦被写串，同一份文档就会在别的会话目录里长出一份副本。 */
@@ -367,10 +422,10 @@ async function saveDoc(root, sessionId, title, text, fileName, tailHint) {
     file = await pickName(dir, wanted)
     meta.files[wanted] = file
   }
-  await fs.writeFile(path.join(dir, file + '.md'), text, 'utf8')
+  const written = await writeMdSafely(path.join(dir, file + '.md'), text)
   meta.at = Date.now()
   await writeMeta(dir, meta)
-  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md') }
+  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md'), bakError: written.bakError }
 }
 
 /** 旧版平铺文件（`<会话尾8位>-<哈希>.md`）搬进新结构；只在读的时候顺手做一次。 */
@@ -1360,7 +1415,8 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
   } catch (error) {
     backupError = error instanceof Error ? error.message : String(error)
   }
-  await fs.writeFile(resolved.full, next)
+  /* 0.136.1：表格写回也改成原子写（临时文件 → fsync → rename），写到一半出错原表完好。 */
+  await writeFileAtomic(resolved.full, next)
   const after = await fs.stat(resolved.full)
   const body = { ok: true, row, col, value: text, mtime: after.mtimeMs, backup }
   if (backupError !== '') body.backupError = backupError
@@ -1807,8 +1863,28 @@ async function rescueDocs(root, sessionId) {
 
 /**
  * 每天第一次动这份文档时，把整个会话目录快照到 `_backup/<尾巴>-<YYYYMMDD>/`（0.123）。
- * 保留最近 7 份，删更早的。只在确实有 md 时做，失败静默。
+ * 保留最近 7 份；更早的 0.136.1 起**挪进 `<根>/_trash/_backup-<名>`**（重名加 -2、-3…），不再删。只在确实有 md 时做，失败静默。
  */
+/**
+ * 把一个文件或目录挪进 `<根>/_trash/<名>`；重名就加 -2、-3…。「这个名字有没有人用」只认 ENOENT 为没人用，
+ * 别的错误（没权限、被锁）直接抛（0.134.1 的教训：别把查询出错当成「可用」）。返回目标路径。
+ */
+async function moveToTrash(root, from, name) {
+  const trash = path.join(root, '_trash')
+  await fs.mkdir(trash, { recursive: true })
+  for (let n = 1; n < 1000; n += 1) {
+    const target = path.join(trash, n === 1 ? name : name + '-' + String(n))
+    try {
+      await fs.access(target)
+    } catch (error) {
+      if (error === null || error === undefined || error.code !== 'ENOENT') throw error
+      await fs.rename(from, target)
+      return target
+    }
+  }
+  throw new Error('_trash 里重名太多（≥ 1000）')
+}
+
 async function snapshotDocs(root, sessionId) {
   const tail = sessionTailOf(sessionId)
   const dir = path.join(root, tail)
@@ -1833,12 +1909,12 @@ async function snapshotDocs(root, sessionId) {
         await fs.copyFile(path.join(dir, name), path.join(target, name))
       } catch (error) { /* 单个失败不影响其它 */ }
     }
-    /* 只留最近 7 份备份。 */
+    /* 只留最近 7 份备份；更早的挪进 _trash（0.136.1 起不删）。 */
     const all = (await fs.readdir(backupRoot)).filter(name => name.startsWith(tail + '-')).sort()
     for (const old of all.slice(0, Math.max(0, all.length - 7))) {
       try {
-        await fs.rm(path.join(backupRoot, old), { recursive: true, force: true })
-      } catch (error) { /* 删不掉留着 */ }
+        await moveToTrash(root, path.join(backupRoot, old), '_backup-' + old)
+      } catch (error) { /* 挪不动就留着，不删 */ }
     }
   } catch (error) { /* 备份失败不影响主线 */ }
 }
@@ -2040,6 +2116,12 @@ function registerDocRoute(ctx, config) {
               return
             }
             const saved = await saveDoc(root, sid, title, text, payload === null || typeof payload !== 'object' ? '' : payload.fileName, tailHint)
+            /* 0.136.1：.md.bak 没建成不拦写盘，只记一行日志。 */
+            if (typeof saved.bakError === 'string' && saved.bakError !== '') {
+              try {
+                ctx.logger?.warn?.(`[dsh-annotate] .md.bak 原件备份失败（写盘照常）：${saved.bakError}`)
+              } catch (logError) { /* 忽略 */ }
+            }
             sendJson(res, 200, { ok: true, sid, title: saved.title, file: saved.file, path: saved.full, bytes: Buffer.byteLength(text) })
             return
           }
@@ -2107,10 +2189,10 @@ async function writeDoc(config, sessionId, title, text) {
   const file = typeof meta.files[wanted] === 'string' && meta.files[wanted] !== '' ? meta.files[wanted] : ''
   if (file === '') return saveDoc(root, sessionId, wanted, text)
   const dir = path.join(root, sessionTailOf(sessionId))
-  await fs.writeFile(path.join(dir, file + '.md'), text, 'utf8')
+  const written = await writeMdSafely(path.join(dir, file + '.md'), text)
   meta.at = Date.now()
   await writeMeta(dir, meta)
-  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md') }
+  return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md'), bakError: written.bakError }
 }
 
 /** 文本锚点替换：唯一才改；重复或找不到都拒绝（和 .lab 的可行性验证同一套规则）。 */
@@ -2176,7 +2258,7 @@ function registerDocTools(ctx, config) {
         const replaced = replaceByAnchor(doc.text, args?.anchor, String(args?.text === undefined ? '' : args.text))
         if (replaced.ok !== true) return { summary: `没改：${replaced.reason}` }
         const saved = await writeDoc(config, sessionId, doc.title, replaced.text)
-        return { summary: `已替换「${doc.title}」里的一段（${doc.text.length} → ${replaced.text.length} 字符），落盘于 ${saved.file}。`, text: replaced.text }
+        return { summary: `已替换「${doc.title}」里的一段（${doc.text.length} → ${replaced.text.length} 字符），落盘于 ${saved.file}。` + (saved.bakError ? `（.md.bak 原件备份没建成：${saved.bakError}）` : ''), text: replaced.text }
       },
     }), 'annotate: doc_replace')
 
@@ -2212,7 +2294,7 @@ function registerDocTools(ctx, config) {
         const next = isNew === true ? piece : (doc.text.replace(/\s*$/u, '') + '\n\n' + piece)
         const title = asked !== '' && isNew === true ? asked : (doc === null ? '' : doc.title)
         const saved = await writeDoc(config, sessionId, title, next)
-        return { summary: `已写入「${saved.title}」（现在 ${next.length} 字符），落盘于 ${saved.file}。`, text: next }
+        return { summary: `已写入「${saved.title}」（现在 ${next.length} 字符），落盘于 ${saved.file}。` + (saved.bakError ? `（.md.bak 原件备份没建成：${saved.bakError}）` : ''), text: next }
       },
     }), 'annotate: doc_append')
   })
