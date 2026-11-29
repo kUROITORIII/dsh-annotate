@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.137.0**，**已发布**：tag `v0.137.0` → a6f5c93，Release Latest。更早的 `v0.136.3`–`v0.136.8` 在 40891cd / 8e4911b / 3532a81 / d95c24a / 999875b / dd5718c |
+| 版本 | **0.137.3**（6466143；0.137.1 诊断 abfc81d、0.137.2 修 2be320e，等 DSH 会话验完打三个 tag）。`v0.137.0` → a6f5c93 已发布。更早的 `v0.136.3`–`v0.136.8` 在 40891cd / 8e4911b / 3532a81 / d95c24a / 999875b / dd5718c |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **878/878** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **897/897** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
@@ -28,6 +28,8 @@
   **Config 加字段的验收步骤是「关→开 + Ctrl+R」**：关→开让宿主换上新 Config；设置表单是客户端画的，要 Ctrl+R 重载界面（或重启）才会画出新字段。不用重启 DSH，也不用重装插件。Ctrl+R 会丢掉输入框里排着的消息，先跟用户说一声。
 - **migrateLegacy**：0.137.0 起搬完把原件挪 `_trash`，不再 unlink。index.js 里剩下的 `fs.unlink` 只删自己写的临时文件、和「拷进 _trash 成功后移走原位置」那一步。
 - **诊断都删干净了**：0.136.8 删掉了 `[diag-bar]`。`instanceRef` 和 `docToolbar.owner` 是修复本身要用的，留着。现在插件里没有任何临时诊断。
+- **自动打开文档**（0.137.2）：除了聊天里的 dsh-doc 围栏，ReplyBridge 还每 4 秒对一次当前会话（docSid）的文档清单，看着以后才出现的新 .md 自动打开一次（`autoOpenFromDisk`，和聊天那条共用 `runtime.autoOpen`）。别把它挪进 DocPanel：停靠模式下页签没开过时 DocPanel 根本不存在。
+- **docSid 0.137.2 起才真的有值**：顶栏按钮的槽位是 `scope:'session'`，会话 id 在 `props.sessionId` 上（不是 `props.scope.sessionId`）。只有显示着的按钮才报，每秒复查。依赖它的三处（窗口模式面板跟随会话、回执配对、`shouldWriteDoc` 核对会话）0.112.2 起设计好、0.137.2 起才生效；以后这几处出怪事，先想到这一条。
 - **多实例是这一轮两个 bug 的同一个根子**：DSH 侧栏为去过的会话各留一个文档页签实例，它们都在看 document 级的东西，一个是聊天区（0.136.5 修），一个是 mouseup（0.136.6 修）。以后凡是在 document 上挂监听、或者读 document 级 DOM 的代码，都要先问一句：藏着的实例也会这么做吗？
 - **`reactionAction` 配置项**：0.137.0 加上了（send 默认 / insert，Ctrl+点击永远 insert；设置页只在宿主认得这个字段时显示、才写）。设置表单在 **DSH「插件」页 → annotate 这一行 → 「配置」**（槽位 `plugins.row.config`，键 `<包名>#annotate`），不在「设置 → 内置插件」的详情卡里，也不在面板「N 份 ▾ → 设置」里（那里只有行内代码灰底一行）。真机已确认：这一行在「文档停靠在右侧栏」之后、「划句表情」之前，默认不勾（= send）。聊天里的表情条 Ctrl+点击以前照样发送，0.137.0 一起修了。
 - **`fs.access` 预检还剩几处**（index.js 约 308 / 1727 / 1778 / 1813 / 1931 行）：都只在读文件或判断路径时用，catch 一律当「不存在」处理，最坏结果是把别的错误报成「不存在」，**不会覆盖数据**。写盘路径上会覆盖的三处（时间戳备份、挪 `_trash`、`.bak`）0.134.1 和 0.134.2 已经改成 `COPYFILE_EXCL`。以后新写「先查在不在、再写」的代码，一律改用 EXCL / EEXIST，不再预检。
