@@ -4908,8 +4908,8 @@ window.__ModuleLoader__.load({
           key: reaction.emoji,
           type: 'button',
           className: 'dsha-emoji-btn',
-          title: reaction.meaning + ' · 点一下立刻发出去',
-          onClick: () => props.onPick(reaction),
+          title: reaction.meaning + ' · 点击=直接发送；Ctrl+点击=放进输入框（不发送）',
+          onClick: event => props.onPick(reaction, event !== undefined && event !== null && (event.ctrlKey === true || event.metaKey === true) ? 'insert' : 'send'),
         }, reaction.emoji)),
         adding
           ? null
@@ -6451,7 +6451,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.5'
+    const PLUGIN_VERSION = '0.136.6'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7088,6 +7088,25 @@ window.__ModuleLoader__.load({
         if (r < rows.length - 1) cursor += TABLE_ROW_SEP.length
       }
       return null
+    }
+
+    /** 0.136.6 · Ctrl+点击表情时放进输入框的那一行：「引文」 → 表情 含义（引文按发送行同一套 renderQuote 压成一行）。 */
+    function reactionInsertLine(reaction, quote) {
+      const emoji = reaction === null || reaction === undefined ? '' : String(reaction.emoji === undefined ? '' : reaction.emoji)
+      const meaning = reaction === null || reaction === undefined ? '' : String(reaction.meaning === undefined ? '' : reaction.meaning)
+      return renderQuote(quote) + ' → ' + emoji + ' ' + meaning
+    }
+
+    /** 0.136.6 · 把那一行插进聊天输入框（只 insertText，不 submit、不 setDraft）。返回是否写进去了。 */
+    function insertReactionLine(reaction, quote) {
+      const actions = runtime.actions
+      if (actions === null || actions === undefined || typeof actions.insertText !== 'function') return false
+      try {
+        const span = typeof actions.captureInsertion === 'function' ? actions.captureInsertion() : undefined
+        return actions.insertText(reactionInsertLine(reaction, quote), span) === true
+      } catch (error) {
+        return false
+      }
     }
 
     /** 0.136.5 · 这个元素现在真的显示在屏幕上（有宽有高）。藏起来的面板实例（display:none / 0×0）返回 false。 */
@@ -10471,12 +10490,17 @@ window.__ModuleLoader__.load({
               : range.startContainer.parentElement
             const blockElement = anchor === null ? null : anchor.closest('[data-block]')
             if (blockElement === null || !body.contains(blockElement)) {
-              /* 0.136.4 · [diag-bar]：选区不在我这个实例的正文里，却要清掉工具条——清的是不是别的实例刚设的？只记一行，行为不变。 */
-              if (state.docToolbar !== null && state.docToolbar !== undefined && state.docToolbar.owner !== instanceRef.current) {
-                diagBarLine(sessionId, ['clear', 'by=' + instanceRef.current, 'owner=' + String(state.docToolbar.owner || '-'),
+              /* 0.136.6：**只清自己设的工具条**。DSH 侧栏会为去过的会话各留一个文档页签实例，每个都在 document 上挂着 mouseup；
+                 选区不在我这个实例的正文里时，以前一律清掉——藏着的那个实例就把可见实例刚设的工具条清了，屏幕上什么都不出
+                 （0.136.4 诊断实锤：clear by=yzg9 owner=btg9 reason=not-in-my-body）。现在别的实例设的不碰。 */
+              const bar = state.docToolbar
+              if (bar !== null && bar !== undefined && bar.owner !== undefined && bar.owner !== instanceRef.current) {
+                /* [diag-bar]：守住了一次（本来会清掉别人的），记一行，下一版随诊断删。 */
+                diagBarLine(sessionId, ['skip-clear', 'by=' + instanceRef.current, 'owner=' + String(bar.owner || '-'),
                   'reason=' + (blockElement === null ? 'no-block' : 'not-in-my-body'), 'mode=' + (embedded ? 'tab' : (wide ? 'wide' : 'float'))])
+                return
               }
-              if (state.docToolbar !== null) commit({ docToolbar: null })
+              if (bar !== null && bar !== undefined) commit({ docToolbar: null })
               return
             }
             const picked = offsetsInBlock(blockElement)
@@ -10600,9 +10624,21 @@ window.__ModuleLoader__.load({
        * 走的是同一套批注通道（addAnnotation + deliver），所以回答会落在这句话旁边的批注里，
        * 和写了一段话的批注一模一样 —— 不再多造一条只有表情的平行通道。
        */
-      const reactTo = (reaction) => {
+      const reactTo = (reaction, how) => {
         const bar = state.docToolbar
         if (bar === null || bar === undefined || sessionId === null || sessionId === '') return
+        /* 0.136.6：Ctrl / ⌘ + 点击 = 只把「引文 → 表情 含义」那一行放进聊天输入框，**不发送、不建批注、不追踪回复、不高亮**（DSH 侧定的 (b)）。
+           走槽位给的 inputActions.insertText（和发送批注同一个公开接口，只是不 submit）；写不进去就提示，不退到 setDraft（那会盖掉输入框里已有的字）。
+           普通点击照旧走下面原来的发送路径，一个字都没改。 */
+        if (how === 'insert') {
+          const ok = insertReactionLine(reaction, bar.quote)
+          try {
+            const selection = window.getSelection()
+            if (selection !== null) selection.removeAllRanges()
+          } catch (error) { /* 清不掉选区不影响 */ }
+          commit({ docToolbar: null, reanchorHint: ok ? '已放进输入框（没发送，也不记成批注）' : '没能放进输入框（输入框不可用），这次什么都没做' })
+          return
+        }
         const added = addAnnotation(sessionId, {
           target: 'doc',
           path: DOC_PATH,
@@ -12239,7 +12275,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
