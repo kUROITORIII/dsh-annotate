@@ -11,11 +11,16 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.124.1** |
-| HEAD | `ed9906a`（工作区干净） |
-| 断言 | **477/477** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`） |
+| 版本 | **0.133.9**（2026-11-29 这一轮从 0.124.1 做到这里，详见 CHANGELOG） |
+| HEAD | 以 `git log -1` 为准（0.133.9 = `1e83369`，之后只有文档提交） |
+| 断言 | **739/739** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
-| 备份 | `D:\DSH工作区\短期\annotate.backup-0.124.1-*`（改前先建新的） |
+| 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
+
+**还没做的（下一轮从这里接）**
+- **1b 时间戳备份**：`/annotate-file/set` 每次写都留 `<文件名>.bak-YYYYMMDD-HHMMSS`，同一文件最多 10 份，最老的挪进 `_trash`，不删。见 §5.3。要改 `index.js`，**等用户愿意重启时再做**，和别的宿主改动一起，只重启一次。
+- **待真机验收**（DSH 侧负责）：0.133.8 深色 / 浅色截图，以及黄色胶囊的计算色；预期浅色约 `rgb(122,105,42)`、深色约 `rgb(216,202,135)`。还有 0.133.9 的「下载跳过清单」按钮，需要一次带跳过的导出。
+- 阴影在浅色主题下偏重（审计 P5），约定先不动。审计表在 `.lab\light-theme-audit-0.133.md`。
 
 Node 用 DSH 自带的：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`
 Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`（含 openpyxl / python-docx / python-pptx）
@@ -23,7 +28,7 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 ## 2. 三条硬约束（违反会出事）
 
 1. **`client.js` 改动热重载**（改完看屏幕就行）；**`index.js`（宿主）改动必须重启 DSH**。
-   **用户现在不能重启**（同一台机器上还有别的项目在跑）→ 所以这一轮**只做 `client.js`**，任何 `index.js` 的活先攒着。
+   重启要先问用户（同一台机器上还有别的项目在跑），批准了才动；`index.js` 的活先攒着，攒够了一次重启做完。0.132.0 和 0.133.0 各重启过一次，都是用户批准的。
 2. 不许碰以下几处对外契约：Slot id（`annotate-panel` / `annotate-float` / `annotate-marks` / `annotate-reply-bridge` / `annotate-doc`）、命令 `/doc` `/doctab`、工具名 `doc_read`/`doc_replace`/`doc_append`、现有路由 `/annotate-doc/*`、`/annotate-file/*`、浮层层级（**86–98**，98 = 表格候选值浮层；完整表见 `docs/FORMAT.md`「层级」一节，0.130.0 起）。
 3. **不许删用户文档**：用户数据在 `C:\Users\31226\.dsh\annotate-docs\<会话尾巴>\`。历史上出过两次事故（`tidy` 用 `fs.rm` 删整目录、把文档往别的会话目录拷）。破坏性操作一律先挪 `_trash` 并要求确认。
 
@@ -34,7 +39,14 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 - 面板与批注的身份判据是 `docBelongsTo`（sid 一致 + 文件键尾巴一致）；不要绕过它做「猜归属」。
 - 版本号必须**三处同步**：`package.json`、`client.js` 的 `PLUGIN_VERSION`、`docs/FORMAT.md`。
 
-## 4. 这一轮要做的（按顺序，只取客户端可验的）
+## 4. 上一轮的任务单（已完成，留作记录）
+
+> A（0.125）和 B（0.126–0.131）都已做完并验收。之后这一轮又做了：
+> - 0.132：Config 开关；
+> - 0.133：「改后.xlsx」导出；
+> - 0.133.1–0.133.9：表格候选值浮层、写回撤销、线程卡上的导出结论、面板「当前文档」、键盘、浅色主题、下载跳过清单。
+>
+> 下面是原文。
 
 ### 任务 A（优先）：A2 回复配对跨会话
 - **现象**：切到别的会话再切回来，刚才发出去的批注不落绿（要等 2–3 秒的扫描才补上）。
@@ -51,10 +63,11 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 ## 5. 每次改完必须做的（缺一项就不算完）
 
 1. `node --check client.js`（要 0）
-2. `node .lab\test-payload.cjs`（≥477 全绿，只能增不能减；新增一组要报告从多少到多少）
+2. `node .lab\test-payload.cjs`（≥739 全绿，只能增不能减；新增一组要报告从多少到多少，并按 §5.4 做反向验证）
 3. 版本号三处同步 + `CHANGELOG.md` 加一节 + `docs/releases/v<版本>.md`
 4. 建快照：`robocopy D:\DSH工作区\短期\annotate D:\DSH工作区\短期\annotate.backup-<版本>-<用途>-<日期> /E /XD .git`
 5. `git -c user.name="kUROITORIII" -c user.email="kUROITORIII@users.noreply.github.com" commit -m "..."` → `push` → `git tag -a v<版本>` → `git push --tags` → `gh release create v<版本> --repo kUROITORIII/dsh-annotate --title "..." --notes-file docs/releases/v<版本>.md`（`gh` 在 `C:\Program Files\GitHub CLI\gh.exe`，已登录 kUROITORIII）
+   - 2026-11-29 起的分工：Claude 只做本地 `commit`；`push`、tag、Release 由 DSH-Annotate 会话做。**建 tag 必须显式写 commit**（`git tag -a v<版本> <commit>`），不能用 HEAD 图省事。`v0.133.6` 就因为这样被打到了 0.133.7 的提交上。
 6. 写日志：`E:\Memory\DSH工作日志\项目\dsh-annotate\工作日志\2026-11-26.md`（一天一个文件，追加；**主体一行带数字**）
 
 ## 5.1 改 `client.js` 的暂存流程（2026-11-29 起，必须照做）
@@ -81,6 +94,13 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 - 它有防护：mtime 不对回 409，跨会话回 409，xlsx 写完重新解析、确认目标格是新值才落盘。现在只有表格里「双击改一格 / 状态下拉」在用，一次一格，是用户亲手确认的，风险可控，所以保留。
 - 批量写（比如「改后.xlsx」一次写几十格，而且新值来自 AI 回复）如果也走就地覆盖，写错一格就会污染用户的原表，而且没法按格回退。所以 0.133 的导出另开 `POST /annotate-file/export-xlsx`：只读原文件、改好的字节回给浏览器另存、逐格自检，不过就不出文件。它只复用 zip 打包和自检那部分，不复用落盘。
 - 以后要加任何「按 AI 结论改用户文件」的功能，默认都走另存。确实要就地写，要先跟用户确认，并且换成每次写都留一份带时间戳的备份，不能再只留一份 `.bak`。
+
+## 5.4 断言与验收的规矩（2026-11-29 起）
+
+1. **反向验证**：每批新断言都拿上一版跑一次，回报里写明「在旧版上挂了几条」，并分开说：哪几条锁的是新行为（旧版上应该挂），哪几条是防退化（旧版上本来就该过）。在旧版上也全过的新断言，可能只是在重复实现本身。
+2. **断言锁行为和结构标记，不锁整行源码**：可以断言函数的返回值、导出的键、DOM 属性、能命中语义片段的正则。不要断言一整行源码长什么样，除非那条断言本身就是要锁「这一行不许改」。0.133.9 就出过这个事：在 `runtime` 初始化那一行里加了一个字段，一条按整行匹配的断言跟着挂了。
+3. **样式对不对，看最终计算值，不看规则源码**：0.129 的胶囊配色被一条优先级更高的旧规则压住，验收只看了「有没有这套样式」，结果整整一轮都没发现。审计里也有两处误报，原因相同：后面有一条同优先级的规则把它覆盖了。所以样式验收以 `getComputedStyle` 或截图取色为准；要写断言，就断言「没有更高优先级的规则在设这个属性」。
+4. **真机验收不盲点**（§5.2）：浮层用 `find` / `read_page` 按 ref 点，或者请用户点。
 
 ## 6. 别做的事
 
