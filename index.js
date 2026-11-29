@@ -39,6 +39,11 @@ export const Config = z.object({
   reactions: z.string().default('👍=对，就这么做\n❌=不对，换个做法')
     .description('划句后浮出的表情：一行一个「表情=含义」，点一下就把含义连同选中的句子发出去')
     .volatile(),
+  /* 0.132：0.131 起客户端本地已有这个开关（「N 份 ▾ → 设置」），这里补成正式配置。
+     规则：这里显式设过就以这里为准；这里没设过才用本地那个；这里显式关掉时本地不能盖回来。 */
+  codeGrayBg: z.boolean().default(true)
+    .description('编辑器预览与正文里的行内代码用统一的灰底；关掉就回到 DSH 原样')
+    .volatile(),
 })
 
 /** `/doc` 不带参数时发出去的那句话。 */

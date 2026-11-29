@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
 .dsha-ico{font-size:13px;line-height:1}
 .dsha-surface{position:relative;display:flex;flex-direction:column;gap:10px;width:360px;max-width:min(80vw,460px);
   padding:12px;border-radius:14px;
-  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 97%,transparent);
+  background:var(--dsw-alias-bg-layer-1);
   border:1px solid var(--dsw-alias-border-l1);
   box-shadow:0 18px 44px rgba(0,0,0,.42);
   color:var(--dsw-alias-label-primary);font-size:12.5px;font-family:inherit}
@@ -96,7 +96,7 @@ window.__ModuleLoader__.load({
   display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;
   min-width:280px;min-height:200px;flex:0 0 auto;margin:0;box-sizing:border-box;
   border-radius:14px;border:1px solid var(--dsw-alias-border-l2);
-  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 97%,transparent);
+  background:var(--dsw-alias-bg-layer-1);
   box-shadow:0 20px 52px rgba(0,0,0,.46),0 0 0 .5px rgba(255,255,255,.05) inset}
 .dsha-head{height:42px;padding:0 8px 0 13px;gap:8px;flex:none;cursor:move;user-select:none;
   border-bottom:1px solid var(--dsw-alias-border-l1);
@@ -628,7 +628,7 @@ window.__ModuleLoader__.load({
 /* 文档里的批注线程卡：像聊天，但只在右栏 */
 .dsha-thread{position:fixed;z-index:95;width:340px;max-height:calc(100vh - 64px);display:flex;flex-direction:column;
   gap:8px;padding:10px;border-radius:12px;pointer-events:auto;
-  background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 97%,transparent);border:1px solid var(--dsw-alias-border-l2);
+  background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);
   box-shadow:0 16px 40px rgba(0,0,0,.46);font-size:12px}
 .dsha-thread-head{display:flex;align-items:center;gap:6px;flex:none;cursor:move;user-select:none}
 /* 右下角的缩放把手：两条斜线，和系统窗口的角标一个语感 */
@@ -899,6 +899,18 @@ window.__ModuleLoader__.load({
       return snapshot === null || snapshot === undefined || snapshot.idecGray !== false
     }
 
+    /**
+     * 0.132 · 纯函数：行内代码灰底的最终取值（Config `codeGrayBg` 与本地开关谁说了算）。
+     * - Config 里显式设过（user 里有这个字段）→ 以 Config 为准；Config 显式 false 时本地 true 盖不回来；
+     * - Config 没设过 → 本地动过就用本地；
+     * - 都没有 → Config 的默认值（true）。
+     */
+    function resolveIdecGray(configValue, configExplicit, localValue, localSet) {
+      if (configExplicit === true) return configValue !== false
+      if (localSet === true) return localValue !== false
+      return configValue !== false
+    }
+
     /** 跟着开关注入 / 移除那一段样式；返回卸载函数（移除样式 + 退订）。失败一律静默。 */
     function installIdecOverride() {
       const sync = () => {
@@ -1117,7 +1129,7 @@ window.__ModuleLoader__.load({
     const TARGET_TTL = 60000
 
     function emptyState() {
-      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true }
+      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true, idecGrayLocal: false }
     }
 
     /** 聊天引文可以压空白；文件引文必须逐字保留换行，否则模型定位不到原文。 */
@@ -1497,6 +1509,8 @@ window.__ModuleLoader__.load({
         /* 0.131 · ⑥：编辑器预览行内代码灰底（本地开关）。只认显式的 false，其余（没存过 / 坏值）一律默认开。
            待宿主：将来 Config 补同名字段后，Config 优先；Config 显式关掉时本地值不能把它盖回去。 */
         if (parsed.idecGray === false) base.idecGray = false
+        /* 0.132：本地动过的标记。0.131 存下的 false 也算「本地动过」（那时只有本地开关）。 */
+        if (parsed.idecGrayLocal === true || parsed.idecGray === false) base.idecGrayLocal = true
         if (parsed.ui !== null && typeof parsed.ui === 'object') {          const ui = parsed.ui
           if (typeof ui.x === 'number' && typeof ui.y === 'number'
             && typeof ui.w === 'number' && typeof ui.h === 'number') {
@@ -1619,6 +1633,8 @@ window.__ModuleLoader__.load({
           autoDoc: state.autoDoc,
           /* 0.131 · ⑥：编辑器预览行内代码灰底的本地开关（默认开）。 */
           idecGray: state.idecGray !== false,
+          /* 0.132：本地是否动过（Config 没设过时，本地动过才算数）。 */
+          idecGrayLocal: state.idecGrayLocal === true,
           dockDocTab: state.dockDocTab === true,
           hideDocBlocks: state.hideDocBlocks !== false,
           docSeen: typeof state.docSeen === 'string' ? state.docSeen : '',
@@ -2658,6 +2674,43 @@ window.__ModuleLoader__.load({
         node = node.parentElement
       }
       logLine(probeLine(PLUGIN_VERSION + (fallback ? ' fallback=1' : ''), found.length, background, chain))
+    }
+
+    /* ------------------------------------------------ 0.132.0 · 临时诊断 [diag-panel]（查清「左侧面板半透明」后整组删） */
+
+    /** 纯函数：元素 → `tag.cls1.cls2`（最多 3 个 class，每个截 28 字）。 */
+    function diagPanelTag(node) {
+      if (node === null || node === undefined || typeof node.tagName !== 'string') return '?'
+      const cls = String(typeof node.className === 'string' ? node.className : '').trim().split(/\s+/u)
+        .filter(Boolean).slice(0, 3).map(one => one.slice(0, 28)).join('.')
+      return node.tagName.toLowerCase() + (cls === '' ? '' : '.' + cls)
+    }
+
+    /** 面板打开后记一行：背景色、第一个 opacity ≠ 1 的祖先（含面板自己）、是否在拖动 / 缩放。最多 3 次。 */
+    function diagPanelOnce() {
+      try {
+        if (runtime.diagPanelLeft === undefined) runtime.diagPanelLeft = 3
+        if (runtime.diagPanelLeft <= 0) return
+        const panel = document.querySelector('.dsha-panel')
+        if (panel === null) return
+        runtime.diagPanelLeft -= 1
+        const bg = String(window.getComputedStyle(panel).backgroundColor || '')
+        let firstFaded = '-'
+        let node = panel
+        while (node !== null && node !== undefined && node !== document.documentElement) {
+          const opacity = Number(window.getComputedStyle(node).opacity)
+          if (Number.isFinite(opacity) && opacity < 0.999) {
+            firstFaded = diagPanelTag(node) + '@' + String(opacity)
+            break
+          }
+          node = node.parentElement
+        }
+        const root = document.documentElement
+        const dragging = root.getAttribute('data-dsha-dragging') === '1'
+        const resizing = root.getAttribute('data-dsha-resizing') === '1'
+        logLine(('[diag-panel] v=' + PLUGIN_VERSION + ' bg=' + bg + ' fadedAncestor=' + firstFaded
+          + ' dragging=' + String(dragging) + ' resizing=' + String(resizing)).slice(0, 400))
+      } catch (error) { /* 诊断失败不影响功能 */ }
     }
 
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
@@ -4670,6 +4723,13 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (state.ui === null) commit({ ui: defaultGeometry() }, true)
       }, [])
+      /* [diag-panel] 临时诊断（0.132.0）：查「左侧批注面板看起来半透明、能透出后面的正文」。查清后整组删。
+         面板每次打开记一行（最多 3 次）：面板计算后的背景色、往上第一个 opacity ≠ 1 的祖先、当时是否在拖动 / 缩放。只记结构，不记正文。 */
+      React.useEffect(() => {
+        if (store.open !== true) return undefined
+        const timer = window.setTimeout(() => { diagPanelOnce() }, 300)
+        return () => window.clearTimeout(timer)
+      }, [store.open])
       if (store.open !== true || store.active === null) return null
 
       const sessionId = store.active
@@ -6102,7 +6162,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.131.2'
+    const PLUGIN_VERSION = '0.132.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7632,6 +7692,11 @@ window.__ModuleLoader__.load({
       /* 右键唤出范围只由配置决定（没配就是宽模式）。 */
       if (typeof value.wideRightClick === 'boolean' && value.wideRightClick !== state.wideRightClick) {
         patch.wideRightClick = value.wideRightClick
+      }
+      /* 0.132：行内代码灰底——Config 显式设过就听 Config，没设过才听本地（见 resolveIdecGray）。 */
+      {
+        const gray = resolveIdecGray(value.codeGrayBg, user.codeGrayBg !== undefined, state.idecGray, state.idecGrayLocal === true)
+        if (gray !== (state.idecGray !== false)) patch.idecGray = gray
       }
       /* 文档停靠：开着就把「文档」交给右侧栏页签，关着就用插件自己的窗口（默认关＝零依赖）。 */
       const dock = value.dockDocTab === true
@@ -10437,7 +10502,10 @@ window.__ModuleLoader__.load({
                   className: 'dsha-nav-item',
                   title: '把右侧编辑器（better-sidebar）预览里的行内代码统一成和这里一样的中性灰底；关掉就恢复它自己的配色',
                   onClick: () => {
-                    commit({ idecGray: store.idecGray === false }, true)
+                    /* 0.132：本地改 + 同步写进 Config（codeGrayBg），两边不会打架；宿主没接就只改本地。 */
+                    const next = store.idecGray === false
+                    commit({ idecGray: next, idecGrayLocal: true }, true)
+                    writePluginConfig({ codeGrayBg: next })
                   },
                 },
                   h('span', null, '编辑器预览的行内代码用灰底'),
@@ -11009,10 +11077,16 @@ window.__ModuleLoader__.load({
           /* 宿主还没重载时这个字段可能不存在（旧 Config）：界面上按默认「开」显示，别显示成关。 */
           wideRightClick: value.wideRightClick !== false,
           dockDocTab: value.dockDocTab === true,
+          /* 0.132：显示的是「实际生效」的值（Config 没设过时就是本地那个），不是 Config 的默认值；
+             codeGrayBgTouched 记这一页上有没有动过它——没动过、Config 也没设过，保存时就不写，免得把本地的选择盖掉。 */
+          codeGrayBg: resolveIdecGray(value.codeGrayBg,
+            snapshot.user !== null && typeof snapshot.user === 'object' && snapshot.user.codeGrayBg !== undefined,
+            state.idecGray, state.idecGrayLocal === true),
+          codeGrayBgTouched: false,
         })
       }, [revisionKey])
 
-      if (props.view === 'summary') return '文档自动打开、文档停靠右侧栏、默认字号、回复锚点队列长度、右键唤出范围、划句表情。'
+      if (props.view === 'summary') return '文档自动打开、文档停靠右侧栏、默认字号、回复锚点队列长度、右键唤出范围、行内代码灰底、划句表情。'
       if (form === null) {
         return h('div', { className: 'dsha-set-note' }, '没有拿到配置表单：请从「插件」页打开这个插件的这一行再进「配置」。')
       }
@@ -11059,6 +11133,11 @@ window.__ModuleLoader__.load({
             { op: 'set', path: ['wideRightClick'], value: draft.wideRightClick !== false },
             { op: 'set', path: ['dockDocTab'], value: draft.dockDocTab === true },
             { op: 'set', path: ['reactions'], value: draft.reactions },
+            /* 0.132：只有这一页上动过、或 Config 里本来就设过，才写 codeGrayBg。 */
+            ...((draft.codeGrayBgTouched === true
+              || (snapshot.user !== null && typeof snapshot.user === 'object' && snapshot.user.codeGrayBg !== undefined))
+              ? [{ op: 'set', path: ['codeGrayBg'], value: draft.codeGrayBg !== false }]
+              : []),
           ], snapshot.revision)
           setNote(ok ? '已保存，下一次操作起生效。' : '保存被拒绝：配置已在别处改过，已重新读取。')
         } catch (error) {
@@ -11131,6 +11210,20 @@ window.__ModuleLoader__.load({
             disabled,
             title: '关掉后右键只在「划中的那句话」上开框，其余位置把系统菜单还给你',
             onChange: event => edit('wideRightClick', event.target.checked),
+          })),
+        /* 0.132：行内代码灰底（与「N 份 ▾ → 设置」里那一行是同一个开关；这里存的是 Config codeGrayBg）。 */
+        h(SettingsRow, {
+          label: '行内代码用统一的灰底',
+          desc: '编辑器预览（better-sidebar）与文档正文里的行内代码用同一种中性灰底。关掉就回到 DSH 原样。和文档下拉「设置」里那一行是同一个开关。',
+        },
+          h('input', {
+            type: 'checkbox',
+            className: 'dsha-set-switch',
+            checked: draft.codeGrayBg !== false,
+            disabled,
+            title: '对应配置项 codeGrayBg',
+            /* 一次 setDraft 写两个字段：连着调两次 edit 时第二次会拿旧草稿把第一次的改动盖掉。 */
+            onChange: event => setDraft({ ...draft, codeGrayBg: event.target.checked, codeGrayBgTouched: true }),
           })),
         h('div', { className: 'dsha-set-row' },
           h('div', { className: 'dsha-set-main' },
@@ -11258,6 +11351,8 @@ window.__ModuleLoader__.load({
         probeDescribe, probeLine, hasVisibleBackground, looksLikeCodePill, classLooksLikePreview,
         /* 0.131 · UI ⑥ */
         idecOverrideCss, idecOverrideWanted, installIdecOverride,
+        /* 0.132 */
+        resolveIdecGray, applyPluginConfig, diagPanelTag, AnnotateSettings,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
