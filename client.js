@@ -6447,7 +6447,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.3'
+    const PLUGIN_VERSION = '0.136.4'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7084,6 +7084,18 @@ window.__ModuleLoader__.load({
         if (r < rows.length - 1) cursor += TABLE_ROW_SEP.length
       }
       return null
+    }
+
+    /** 0.136.4 · [diag-bar] 写一行（每个会话最多 6 行，单行 ≤ 400 字）。诊断用，下一版删。 */
+    function diagBarLine(sessionId, parts) {
+      try {
+        runtime.diagBar = runtime.diagBar || {}
+        const key = sessionTail(String(sessionId || '')) || 'none'
+        const used = runtime.diagBar[key] || 0
+        if (used >= 6) return
+        runtime.diagBar[key] = used + 1
+        logLine(['[diag-bar]', 'n=' + String(used + 1), ...parts].join(' ').slice(0, 400))
+      } catch (error) { /* 诊断失败不影响任何东西 */ }
     }
 
     /** 0.136.3 · 把选区 [start, end) 两端落在分隔符上的字（空格、|、换行）修掉；修完为空就原样返回空区间。 */
@@ -9833,49 +9845,36 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open, wide])
 
-      /* 0.136.3 · [diag-bar] 一次性诊断（**下一版整段删掉**）：查「表格在正文顶部时划句工具条看不见」。
-         只读：工具条出现后量一次它在屏幕上的实际位置和预期位置，找第一个会让 position:fixed 退化的祖先
-         （transform / filter / contain / will-change）和第一个会裁切的祖先（overflow 非 visible），以及工具条中心那一点上实际是谁。
-         每个会话每种面板最多 6 行；只记结构（类名第一个、坐标、计算样式），不记正文。 */
+      /* 0.136.4 · [diag-bar] 一次性诊断（**下一版整段删掉**）：查「表格在正文顶部时划句工具条看不见」。
+         0.136.3 那版只量了最后一个 .dsha-toolbar，而屏幕上有两个（count=2），量到的是藏起来的那个（0x0）。
+         这一版：同一次划选只记一行（按 docToolbar.at 去重，两个实例的 effect 都会跑），逐个枚举每个工具条节点：
+         属于哪个实例（data-dsha-owner）、是不是在看切过来的那份、屏幕位置、display / visibility / opacity、所在文档面板的框、中心点上实际是谁。
+         另有一行 clear：某个实例清掉了别的实例刚设的工具条（见 onUp 里的「不在我的正文里」分支）。只读，每个会话最多 6 行。 */
       React.useEffect(() => {
         const bar = state.docToolbar
         if (bar === null || bar === undefined) return undefined
         const timer = window.setTimeout(() => {
           try {
-            runtime.diagBar = runtime.diagBar || {}
-            const mode = embedded ? 'tab' : (wide ? 'wide' : 'float')
-            const key = (sessionTail(String(sessionId || '')) || 'none') + ':' + mode
-            const used = runtime.diagBar[key] || 0
-            if (used >= 6) return
-            runtime.diagBar[key] = used + 1
+            if (runtime.diagBarAt === bar.at) return
+            runtime.diagBarAt = bar.at
             const els = Array.from(document.querySelectorAll('.dsha-toolbar'))
-            const el = els.length === 0 ? null : els[els.length - 1]
             const name = node => (node === null || node === undefined ? '-' : (String(node.tagName || '').toLowerCase()
               + (typeof node.className === 'string' && node.className.trim() !== '' ? '.' + node.className.trim().split(/\s+/u)[0] : '')))
-            const parts = ['[diag-bar]', 'n=' + String(used + 1), 'mode=' + mode, 'viewing=' + (viewing === null ? '0' : '1'),
-              'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)), 'vh=' + String(window.innerHeight), 'count=' + String(els.length)]
-            if (el !== null) {
+            const parts = ['set', 'owner=' + String(bar.owner || '-'), 'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)),
+              'vh=' + String(window.innerHeight), 'count=' + String(els.length)]
+            els.forEach((el, i) => {
               const r = el.getBoundingClientRect()
-              parts.push('got=' + String(Math.round(r.left)) + ',' + String(Math.round(r.top)) + ',' + String(Math.round(r.width)) + 'x' + String(Math.round(r.height)))
-              const cx = Math.round(r.left + r.width / 2)
-              const cy = Math.round(r.top + r.height / 2)
-              const hit = document.elementFromPoint(cx, cy)
-              parts.push('hitSelf=' + (hit !== null && el.contains(hit) ? '1' : '0'), 'hit=' + name(hit))
-              let cb = null
-              let clip = null
-              for (let node = el.parentElement; node !== null && node !== document.documentElement; node = node.parentElement) {
-                const cs = window.getComputedStyle(node)
-                if (cb === null && (cs.transform !== 'none' || cs.filter !== 'none' || /paint|layout|strict|content/u.test(String(cs.contain || ''))
-                  || /transform|filter/u.test(String(cs.willChange || '')))) cb = node
-                if (clip === null && (cs.overflow !== 'visible' || cs.overflowY !== 'visible')) clip = node
-                if (cb !== null && clip !== null) break
-              }
-              if (cb !== null) { const cr = cb.getBoundingClientRect(); parts.push('fixedRelTo=' + name(cb) + '@' + String(Math.round(cr.left)) + ',' + String(Math.round(cr.top))) } else parts.push('fixedRelTo=viewport')
-              if (clip !== null) { const kr = clip.getBoundingClientRect(); parts.push('clip=' + name(clip) + '@' + String(Math.round(kr.top)) + '-' + String(Math.round(kr.bottom))) } else parts.push('clip=-')
-            } else {
-              parts.push('got=none')
-            }
-            logLine(parts.join(' ').slice(0, 400))
+              const cs = window.getComputedStyle(el)
+              const docBox = el.closest('.dsha-doc')
+              const dr = docBox === null ? null : docBox.getBoundingClientRect()
+              const hit = r.width > 0 && r.height > 0 ? document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)) : null
+              parts.push('[' + String(i) + ']' + String(el.getAttribute('data-dsha-owner') || '-') + ' view=' + String(el.getAttribute('data-dsha-viewing') || '-')
+                + ' rect=' + String(Math.round(r.left)) + ',' + String(Math.round(r.top)) + ',' + String(Math.round(r.width)) + 'x' + String(Math.round(r.height))
+                + ' disp=' + cs.display + ' vis=' + cs.visibility + ' op=' + cs.opacity
+                + ' doc=' + (dr === null ? '-' : String(Math.round(dr.top)) + '-' + String(Math.round(dr.bottom)))
+                + ' hit=' + (hit === null ? '-' : (el.contains(hit) ? 'self' : name(hit))))
+            })
+            diagBarLine(sessionId, parts)
           } catch (error) { /* 诊断失败不影响任何东西 */ }
         }, 60)
         return () => window.clearTimeout(timer)
@@ -10265,6 +10264,9 @@ window.__ModuleLoader__.load({
       }, [open, sessionId])
 
       const bodyRef = React.useRef(null)
+      /* 0.136.4 · [diag-bar]：每个 DocPanel 实例一个短 id，用来分清屏幕上的两个工具条各属于哪个实例（诊断用，下一版随诊断删）。 */
+      const instanceRef = React.useRef('')
+      if (instanceRef.current === '') instanceRef.current = Math.random().toString(36).slice(2, 6)
       const rootRef = React.useRef(null)
       /* 正文在流式生成时会每 300ms 长一点，整套重排会把滚动位置挤掉 —— 看起来就是「正文在抖」。
          注意：**不能每帧都纠正滚动位置**，否则用户往上翻永远滚不上去（会被一直拽回底部）。
@@ -10448,6 +10450,11 @@ window.__ModuleLoader__.load({
               : range.startContainer.parentElement
             const blockElement = anchor === null ? null : anchor.closest('[data-block]')
             if (blockElement === null || !body.contains(blockElement)) {
+              /* 0.136.4 · [diag-bar]：选区不在我这个实例的正文里，却要清掉工具条——清的是不是别的实例刚设的？只记一行，行为不变。 */
+              if (state.docToolbar !== null && state.docToolbar !== undefined && state.docToolbar.owner !== instanceRef.current) {
+                diagBarLine(sessionId, ['clear', 'by=' + instanceRef.current, 'owner=' + String(state.docToolbar.owner || '-'),
+                  'reason=' + (blockElement === null ? 'no-block' : 'not-in-my-body'), 'mode=' + (embedded ? 'tab' : (wide ? 'wide' : 'float'))])
+              }
               if (state.docToolbar !== null) commit({ docToolbar: null })
               return
             }
@@ -10470,6 +10477,8 @@ window.__ModuleLoader__.load({
                 y: rect.top,
                 /* 时间戳：右键把选区点没了时，用它判断这个选区还算不算「刚划的」 */
                 at: Date.now(),
+                /* 0.136.4 · [diag-bar]：哪个面板实例设的（诊断用）。 */
+                owner: instanceRef.current,
               },
               /* 重新划词就把上一张线程卡收起来 */
               docThread: null,
@@ -11838,6 +11847,9 @@ window.__ModuleLoader__.load({
           ? null
           : h('div', {
             className: 'dsha-toolbar',
+            /* 0.136.4 · [diag-bar]：标出这个工具条属于哪个面板实例、是不是在看切过来的那份（诊断用）。 */
+            'data-dsha-owner': instanceRef.current + ':' + (embedded ? 'tab' : (wide ? 'wide' : 'float')),
+            'data-dsha-viewing': viewing === null ? '0' : '1',
             style: {
               left: String(Math.max(8, Math.min(state.docToolbar.x, window.innerWidth - 240))) + 'px',
               top: String(Math.max(8, state.docToolbar.y - 46)) + 'px',
