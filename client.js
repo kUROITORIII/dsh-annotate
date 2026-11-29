@@ -768,6 +768,54 @@ window.__ModuleLoader__.load({
 .dsha-thread .dsha-mini.dsha-close{border:none;background:transparent;color:var(--dsw-alias-label-secondary)}
 .dsha-thread .dsha-mini.dsha-close:hover{color:var(--dsw-alias-state-error-primary);
   background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent)}
+/* ---- 0.129 · UI ④：状态胶囊 / 标签 / 候选值浮层 / 批注框按钮 —— 放在样式表最后 ----
+   一套色调：每个色调只定义一个色值 --dsha-tone（和颜色选择里的色块同一组），
+   胶囊 = 淡底（16%）+ 有色字（与正文色混合，深浅主题自动跟随）+ 细边（40%）；不做实心块。 */
+.dsha-chip,.dsha-dot[data-tone],.dsha-pick-swatch{--dsha-tone:#8b8b95}
+.dsha-chip[data-tone="red"],.dsha-dot[data-tone="red"],.dsha-pick-swatch[data-tone="red"]{--dsha-tone:#c4554d}
+.dsha-chip[data-tone="orange"],.dsha-dot[data-tone="orange"],.dsha-pick-swatch[data-tone="orange"]{--dsha-tone:#cb7b3a}
+.dsha-chip[data-tone="yellow"],.dsha-dot[data-tone="yellow"],.dsha-pick-swatch[data-tone="yellow"]{--dsha-tone:#c2a43b}
+.dsha-chip[data-tone="green"],.dsha-dot[data-tone="green"],.dsha-pick-swatch[data-tone="green"]{--dsha-tone:#3f9d5b}
+.dsha-chip[data-tone="teal"],.dsha-dot[data-tone="teal"],.dsha-pick-swatch[data-tone="teal"]{--dsha-tone:#2fa3a3}
+.dsha-chip[data-tone="blue"],.dsha-dot[data-tone="blue"],.dsha-pick-swatch[data-tone="blue"]{--dsha-tone:#4a72c4}
+.dsha-chip[data-tone="purple"],.dsha-dot[data-tone="purple"],.dsha-pick-swatch[data-tone="purple"]{--dsha-tone:#8a5cc4}
+.dsha-chip[data-tone="magenta"],.dsha-dot[data-tone="magenta"],.dsha-pick-swatch[data-tone="magenta"]{--dsha-tone:#b854a0}
+.dsha-chip[data-tone="gray"],.dsha-dot[data-tone="gray"],.dsha-pick-swatch[data-tone="gray"]{--dsha-tone:#8b8b95}
+.dsha-chip{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:1;
+  white-space:nowrap;vertical-align:middle;background:color-mix(in srgb,var(--dsha-tone) 16%,transparent);
+  color:color-mix(in srgb,var(--dsha-tone) 70%,var(--dsw-alias-label-primary));
+  border:1px solid color-mix(in srgb,var(--dsha-tone) 40%,transparent)}
+.dsha-dot[data-tone]{background:var(--dsha-tone)}
+.dsha-pick-swatch[data-tone]:not([data-tone=""]){background:var(--dsha-tone)}
+.dsha-pick-swatch[data-on="1"]{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dsha-chip-caret{margin-left:4px;font-size:10px;vertical-align:middle;color:var(--dsw-alias-label-secondary)}
+.dsha-tv td[data-pickable="1"] .dsha-chip-caret{opacity:.35}
+/* 问 / 改 / 文件 标签：和胶囊同一个语法——淡底 + 有色字 + 细边（③ 时缺的细边在这里补上）。 */
+.dsha-tag{border:1px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 30%,transparent)}
+.dsha-tag[data-kind="edit"]{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent)}
+.dsha-tag[data-kind="question"]{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,transparent)}
+.dsha-tag[data-target="file"]{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 40%,transparent)}
+/* 候选值浮层（点状态格弹出的那个） */
+.dsha-cell-pick{min-width:180px;padding:4px;border-radius:8px;gap:1px;background:var(--dsw-alias-bg-layer-2,#2a2a2e);
+  border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));box-shadow:0 12px 32px rgba(0,0,0,.30)}
+.dsha-pick-row{min-height:30px;border-radius:6px}
+.dsha-pick-row:hover,.dsha-pick-item:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent)}
+.dsha-pick-item{min-height:30px;padding:0 8px;border-radius:6px;font-size:13px;color:var(--dsw-alias-label-primary)}
+.dsha-pick-item-on{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}
+.dsha-pick-tick{color:var(--dsw-alias-brand-primary)}
+.dsha-pick-more-btn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent)}
+.dsha-pick-head{padding:6px 8px 4px;font-size:11.5px;font-weight:500}
+.dsha-pick-sep{margin:4px 4px;opacity:1}
+.dsha-pick-danger{color:var(--dsw-alias-state-error-primary)}
+/* 批注框底部的按钮：三颗不再并排挤着（用户两次点错）。
+   「取消」单独在左、无边框；「预批注」次要（细边、无底色）；「添加并发送」主按钮；按钮之间 ≥ 8px。 */
+.dsha-surface-actions{display:flex;align-items:center;gap:8px;padding-top:2px}
+.dsha-surface-actions .dsha-btn{height:30px;padding:0 12px;font-size:12.5px}
+.dsha-surface-actions .dsha-btn-ghost{border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary)}
+.dsha-surface-actions .dsha-btn-ghost:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);color:var(--dsw-alias-label-primary)}
+.dsha-surface-actions .dsha-btn-secondary{background:transparent;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));
+  color:var(--dsw-alias-label-primary)}
+.dsha-surface-actions .dsha-btn-primary{margin-left:4px}
 `
 
     function installStyles() {
@@ -4016,11 +4064,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsha-spacer' }),
           /* 新批注这一版也要能听写：线程卡里有，浮层里没有的话第一次就得打字。 */
           h(MicButton, { value: note, onChange: setNote, targetRef: areaRef }),
-          h(CopyButton, { text: captured.current.full }),
-          h('button', { type: 'button', className: 'dsha-btn', onClick: () => dismiss() }, '取消'),
+          h(CopyButton, { text: captured.current.full })),
+        /* 0.129 · UI ④：三颗按钮单独一行、拉开距离（用户反馈挨太近，两次点错）：
+           「取消」在最左（无边框），右边「预批注」（次要）和「添加并发送」（主）。点击行为不变。 */
+        h('div', { className: 'dsha-surface-actions' },
+          h('button', { type: 'button', className: 'dsha-btn dsha-btn-ghost', onClick: () => dismiss() }, '取消'),
+          h('div', { className: 'dsha-spacer' }),
           h('button', {
             type: 'button',
-            className: 'dsha-btn',
+            className: 'dsha-btn dsha-btn-secondary',
             disabled: !ready,
             title: '只存着，不发送，回头在面板里一起发（适合通读长文档）',
             onClick: () => submit(false),
@@ -5825,7 +5877,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.128.3'
+    const PLUGIN_VERSION = '0.129.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8048,7 +8100,8 @@ window.__ModuleLoader__.load({
         const formula = typeof formulas[cellLabel(r, c)] === 'string' ? formulas[cellLabel(r, c)] : ''
         const editing = editor !== null && editor.r === r && editor.c === c && formula === ''
         if (editing) {
-          const options = statusOptionsOf(c)
+          /* 0.129：表头那一行改的是列名，给普通输入框，不给状态下拉。 */
+          const options = r > 0 ? statusOptionsOf(c) : null
           const stop = event => { event.stopPropagation() }
           return h(tag, {
             key: String(c),
@@ -8075,7 +8128,10 @@ window.__ModuleLoader__.load({
               onBlur: () => setEditor(null),
             }, options.map(one => h('option', { key: one, value: one }, one))))
         }
-        const tone = statusOptionsOf(c) === null ? '' : toneForCell(c, value)
+        /* 0.129 · UI ④：表头那一行（r=0）不是值，是列名：不画胶囊、不给 ▾、不弹候选值
+           （以前表头的「状态」也画成一颗灰胶囊，点它还会弹候选值，选一个就把列名改掉了）。 */
+        const statusCell = r > 0 && statusOptionsOf(c) !== null
+        const tone = statusCell ? toneForCell(c, value) : ''
         /* 0.127 · UI ②：公式格没有缓存值（文件没在 Excel 里算过）时，用灰色等宽字显示公式本身，不再只剩一个 ƒ 像空格子。 */
         const cellBody = tone === ''
           ? (value === '' && formula !== '' ? h('span', { className: 'dsha-tv-ftext' }, formula) : value)
@@ -8087,7 +8143,7 @@ window.__ModuleLoader__.load({
           colSpan: span === undefined || span.colSpan <= 1 ? undefined : span.colSpan,
           rowSpan: span === undefined || span.rowSpan <= 1 ? undefined : span.rowSpan,
           className: span === undefined ? undefined : 'dsha-tv-merged',
-          'data-pickable': statusOptionsOf(c) === null ? undefined : '1',
+          'data-pickable': statusCell ? '1' : undefined,
           'data-on': selected === key ? '1' : undefined,
           'data-status': here === undefined ? undefined : marksStatus(here),
           title: cellLabel(r, c) + (formula === '' ? '' : ' · ' + formula + '（显示的是缓存值）') + ' · 左键选中，右键写批注',
@@ -8095,7 +8151,7 @@ window.__ModuleLoader__.load({
           onClick: (event) => {
             setSelected(String(r) + ':' + String(c))
             const quick = optionsOfColumn(c)
-            if (quick === null || formula !== '') return
+            if (r === 0 || quick === null || formula !== '') return
             const rect = event.currentTarget.getBoundingClientRect()
             setPicker({ r, c, value: value, options: quick, x: rect.left, y: rect.bottom + 4 })
           },
@@ -8110,7 +8166,7 @@ window.__ModuleLoader__.load({
         },
           formula === '' ? null : h('span', { className: 'dsha-tv-fx', title: formula }, 'ƒ'),
           cellBody,
-          statusOptionsOf(c) === null ? null : h('span', { className: 'dsha-chip-caret', 'aria-hidden': 'true' }, '▾'),
+          statusCell ? h('span', { className: 'dsha-chip-caret', 'aria-hidden': 'true' }, '▾') : null,
           newest === null
             ? null
             : h('span', {
@@ -10950,6 +11006,8 @@ window.__ModuleLoader__.load({
         statusLabelOf,
         /* 0.128.2 */
         writeBackDocFor, docForSession, docBlocksNow,
+        /* 0.129 · UI ④ 冒烟 */
+        AnnotateSurfaceView: AnnotateSurface,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
