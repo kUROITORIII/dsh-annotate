@@ -2388,11 +2388,6 @@ window.__ModuleLoader__.load({
      * 背景：文档副本删掉后，localStorage 里的库条目还在，面板会继续显示它（2026-11-27）。
      * 每个会话每次启动只跑一次。 */
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
-    /** [diag-prenote] 临时诊断（0.128.2，查清「预批注看不见」后删）：前缀固定，便于 grep；只记结构不记正文。 */
-    function diagPrenote(text) {
-      try { logLine('[diag-prenote] ' + String(text).slice(0, 400)) } catch (error) { /* 诊断失败不影响功能 */ }
-    }
-
     function logLine(text) {
       try {
         fetch('/annotate-log', {
@@ -3884,10 +3879,6 @@ window.__ModuleLoader__.load({
       const ready = note.trim().length > 0 && warning === null
 
       const submit = (andSend) => {
-        /* [diag-prenote] 临时诊断（0.128.2）：分清「没点着 / 没提交 / 存了但没显示」。查清后删。只记结构，不记正文。 */
-        diagPrenote('submit v=' + PLUGIN_VERSION + ' send=' + String(andSend === true) + ' ready=' + String(ready)
-          + ' sid=' + sessionTail(String(sessionId || '')) + ' kind=' + String(target === null ? 'null' : target.kind)
-          + ' key=' + String(target === null || target === undefined ? '' : (target.docKey || '-')) + ' noteLen=' + String(note.trim().length))
         if (!ready) return
         const payload = {
           kind,
@@ -3916,14 +3907,6 @@ window.__ModuleLoader__.load({
           payload.target = 'chat'
         }
         const added = addAnnotation(sessionId, payload)
-        {
-          const made = added === null || added === undefined ? null : added.item
-          diagPrenote('stored id=' + String(made === null ? '-' : made.id) + ' target=' + String(made === null ? '-' : made.target)
-            + ' docKey=' + String(made === null ? '-' : (made.docKey || '-')) + ' status=' + String(made === null ? '-' : made.status)
-            + ' listLen=' + String(itemsOf(sessionId).length))
-          /* 让文档面板下一次渲染报一次「它看不看得见这条」。 */
-          if (made !== null && made.target === 'doc') runtime.diagPrenoteId = { id: made.id, sid: String(sessionId || '') }
-        }
         clearTarget()
         try {
           clearSelection()
@@ -4034,7 +4017,7 @@ window.__ModuleLoader__.load({
           /* 新批注这一版也要能听写：线程卡里有，浮层里没有的话第一次就得打字。 */
           h(MicButton, { value: note, onChange: setNote, targetRef: areaRef }),
           h(CopyButton, { text: captured.current.full }),
-          h('button', { type: 'button', className: 'dsha-btn', onClick: () => { diagPrenote('cancel-button'); dismiss() } }, '取消'),
+          h('button', { type: 'button', className: 'dsha-btn', onClick: () => dismiss() }, '取消'),
           h('button', {
             type: 'button',
             className: 'dsha-btn',
@@ -5198,18 +5181,12 @@ window.__ModuleLoader__.load({
         commit({ surface: null, docPending: null })
       }
       React.useEffect(() => {
-        const onKey = (event) => { if (event.key === 'Escape') { diagPrenote('close reason=esc'); close() } }
+        const onKey = (event) => { if (event.key === 'Escape') close() }
         /* 点空白处就关掉：以前只能点右下角「关闭」，很别扭。 */
         const onDown = (event) => {
           const host = hostRef.current
           if (host === null) return
           if (event.target instanceof Node && host.contains(event.target)) return
-          /* [diag-prenote] 记下是点到哪儿被关的（标签 + class 前 40 字），分清「点歪了」。 */
-          {
-            const el = event.target instanceof Element ? event.target : null
-            diagPrenote('close reason=outside on=' + (el === null ? '?' : el.tagName.toLowerCase() + '.' + String(el.className || '').slice(0, 40))
-              + ' hosts=' + String(document.querySelectorAll('.dsha-float').length))
-          }
           close()
         }
         document.addEventListener('keydown', onKey)
@@ -5848,7 +5825,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.128.2'
+    const PLUGIN_VERSION = '0.128.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9509,23 +9486,6 @@ window.__ModuleLoader__.load({
       const marksSorted = marks.slice().sort((a, b) => (
         Number(a.blockIndex === undefined ? 0 : a.blockIndex) - Number(b.blockIndex === undefined ? 0 : b.blockIndex)
       ))
-      /* [diag-prenote] 临时诊断（0.128.2）：刚存的那条，这个面板看不看得见、为什么。只报一次。查清后删。 */
-      {
-        const probe = runtime.diagPrenoteId
-        if (probe !== undefined && probe !== null) {
-          if (probe.sid === sessionId) {
-            runtime.diagPrenoteId = null
-            const hit = itemsOf(sessionId).find(entry => entry.id === probe.id)
-            diagPrenote('panel sid=' + sessionTail(String(sessionId || '')) + ' found=' + String(hit !== undefined)
-              + ' itemKey=' + String(hit === undefined ? '-' : (hit.docKey || '-')) + ' shownKey=' + String(activeDocKey || '-')
-              + ' inMarks=' + String(marks.some(entry => entry.id === probe.id)) + ' marks=' + String(marks.length)
-              + ' viewing=' + String(viewing !== null) + ' open=' + String(open))
-          } else if (probe.otherLogged !== true) {
-            probe.otherLogged = true
-            diagPrenote('panel-other panelSid=' + sessionTail(String(sessionId || '')) + ' itemSid=' + sessionTail(String(probe.sid || '')))
-          }
-        }
-      }
 
       const scrollToHit = (hit) => {
         const body = bodyRef.current
