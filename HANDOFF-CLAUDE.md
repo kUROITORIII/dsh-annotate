@@ -24,7 +24,7 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 
 1. **`client.js` 改动热重载**（改完看屏幕就行）；**`index.js`（宿主）改动必须重启 DSH**。
    **用户现在不能重启**（同一台机器上还有别的项目在跑）→ 所以这一轮**只做 `client.js`**，任何 `index.js` 的活先攒着。
-2. 不许碰以下几处对外契约：Slot id（`annotate-panel` / `annotate-float` / `annotate-marks` / `annotate-reply-bridge` / `annotate-doc`）、命令 `/doc` `/doctab`、工具名 `doc_read`/`doc_replace`/`doc_append`、现有路由 `/annotate-doc/*`、`/annotate-file/*`。
+2. 不许碰以下几处对外契约：Slot id（`annotate-panel` / `annotate-float` / `annotate-marks` / `annotate-reply-bridge` / `annotate-doc`）、命令 `/doc` `/doctab`、工具名 `doc_read`/`doc_replace`/`doc_append`、现有路由 `/annotate-doc/*`、`/annotate-file/*`、浮层层级（**86–98**，98 = 表格候选值浮层；完整表见 `docs/FORMAT.md`「层级」一节，0.130.0 起）。
 3. **不许删用户文档**：用户数据在 `C:\Users\31226\.dsh\annotate-docs\<会话尾巴>\`。历史上出过两次事故（`tidy` 用 `fs.rm` 删整目录、把文档往别的会话目录拷）。破坏性操作一律先挪 `_trash` 并要求确认。
 
 ## 3. 已知的坑（踩过，别重踩）

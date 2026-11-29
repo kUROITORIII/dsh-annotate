@@ -816,6 +816,43 @@ window.__ModuleLoader__.load({
 .dsha-surface-actions .dsha-btn-secondary{background:transparent;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));
   color:var(--dsw-alias-label-primary)}
 .dsha-surface-actions .dsha-btn-primary{margin-left:4px}
+/* ---- 0.130 · UI ⑤：划句工具条 / 表情条 / 批注框本体 —— 放在样式表最后 ----
+   规则：浮起来的东西圆角 8（工具条、表情条）/ 10（批注框），阴影统一偏轻；按钮高 28、悬停中性底、按下态主题色；
+   引文改成竖线式（和 ③ 的卡片一个语法），路径改成灰色等宽小字（以前是主题色，太抢）；输入框聚焦一圈主题色光晕；
+   颜色全走 --dsw-alias-*，不再写死旧的蓝色和白色半透明。层级（90 / 91 / 97）不动。 */
+.dsha-toolbar{gap:2px;padding:4px;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.30)}
+.dsha-tb{height:28px;padding:0 8px;border-radius:6px;font-size:12.5px;color:var(--dsw-alias-label-secondary);
+  transition:background .1s ease,color .1s ease}
+.dsha-tb:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);color:var(--dsw-alias-label-primary)}
+.dsha-tb-primary,.dsha-tb-primary:hover{font-weight:500;color:var(--dsw-alias-brand-primary);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-tb[data-on="1"]{font-weight:500;color:var(--dsw-alias-brand-primary);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-tb-small{min-width:28px;padding:0 6px;font-size:12px}
+.dsha-tb-sep{height:16px;margin:0 4px}
+.dsha-emoji{gap:2px;padding:3px 4px;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.30)}
+.dsha-emoji-btn{border-radius:6px}
+.dsha-emoji-btn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);transform:scale(1.08)}
+.dsha-emoji-ok,.dsha-say-ok{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent)}
+.dsha-surface{gap:10px;padding:14px;border-radius:10px;font-size:13px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));
+  box-shadow:0 16px 40px rgba(0,0,0,.36)}
+.dsha-quote{padding:2px 0 2px 10px;border-radius:0;background:transparent;font-size:12.5px;line-height:1.6;
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 45%,transparent)}
+.dsha-path{font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+.dsha-textarea{min-height:64px;padding:8px 10px;border-radius:8px;font-size:13px;line-height:1.6;
+  transition:border-color .12s ease,box-shadow .12s ease}
+.dsha-textarea:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,transparent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}
+.dsha-surface .dsha-hint{font-size:12px}
+.dsha-warn{padding:6px 8px;font-size:12px}
+.dsha-kind[data-on="1"]{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.dsha-say-pill{height:36px;border-radius:10px;box-shadow:0 8px 22px rgba(0,0,0,.28)}
+.dsha-say-sep{width:1px;height:18px;background:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1))}
+.dsha-say-btn{width:32px;height:32px;border-radius:8px;font-size:18px}
+.dsha-say-btn:hover,.dsha-say-add:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}
+.dsha-say-add{width:28px;height:28px;border-radius:8px}
+.dsha-say-input:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,transparent)}
 `
 
     function installStyles() {
@@ -5877,7 +5914,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.129.0'
+    const PLUGIN_VERSION = '0.130.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
