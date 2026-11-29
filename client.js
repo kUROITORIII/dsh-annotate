@@ -2949,7 +2949,7 @@ window.__ModuleLoader__.load({
       'no-sheet': '原表里找不到这个工作表',
       'no-cell': '原表里没有这个格子（空格子没写过）',
       merged: '在合并单元格里（不是左上角）',
-      formula: '格子是公式，不覆盖',
+      formula: '格子是公式，不覆盖（要改请在 Excel 里改）',
       date: '格子是日期格式，暂不写',
       same: '新值和原值一样',
       empty: '新值是空的',
@@ -2994,7 +2994,7 @@ window.__ModuleLoader__.load({
       for (const group of groups.values()) {
         const values = new Set(group.map(one => one.value))
         if (values.size > 1) {
-          for (const one of group) skipped.push({ ...one, reason: '同一格有不同的新值' })
+          for (const one of group) skipped.push({ ...one, reason: '同一格有不同的新值（删掉其中一条再导出）' })
           continue
         }
         const first = group[0]
@@ -3062,6 +3062,50 @@ window.__ModuleLoader__.load({
       const bytes = new Uint8Array(raw.length)
       for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
       return bytes
+    }
+
+    /**
+     * 0.133.4 · 第 6 条：线程卡上的一句「导出时会怎样」——写与不写都说清原因，让因果可见。
+     * 只对 xlsx 上的格子批注、且卡片对着的正是这份表格时给；否则 ''（卡片不显示这一行）。
+     * 客户端能先看出来的都先判（状态 / 没新值 / 冲突 / 公式 / 合并 / 和原值一样）；
+     * 日期格、原表没有这个格子只有宿主读原文件才知道，所以写的那句末尾注明「以导出时的检查为准」。
+     */
+    function cellExportVerdict(entry, doc, list) {
+      if (entry === null || entry === undefined || doc === null || doc === undefined) return ''
+      if (!isCellAnnotationOf(entry, typeof doc.key === 'string' ? doc.key : '')) return ''
+      const isXlsx = doc.fileKind === 'xlsx' || /\.xls[xm]$/iu.test(String(doc.fileName || ''))
+      if (!isXlsx) return ''
+      const plan = planXlsxExport(list, doc)
+      const loc = entry.locator
+      const ref = cellLabel(loc.row, loc.col)
+      const skip = plan.skipped.find(one => one.id === entry.id)
+      if (skip !== undefined) {
+        const hint = skip.reason === '回复里没有「新文：」' ? '（要写的话，请 AI 在回复最后单独写一行「新文：新值」）' : ''
+        return '导出时会跳过 ' + ref + '：' + skip.reason + hint
+      }
+      const edit = plan.edits.find(one => one.ids.includes(entry.id))
+      if (edit === undefined) return ''
+      const sheets = doc.model !== null && doc.model !== undefined && Array.isArray(doc.model.sheets) ? doc.model.sheets : []
+      const sheetName = typeof loc.sheet === 'string' ? loc.sheet : ''
+      const sheet = sheetName === '' ? sheets[0] : sheets.find(one => one.name === sheetName)
+      if (sheet !== undefined) {
+        if (sheet.formulas !== undefined && sheet.formulas !== null && typeof sheet.formulas[ref] === 'string') {
+          return '导出时会跳过 ' + ref + '：' + XLSX_SKIP_REASON.formula
+        }
+        const merged = (Array.isArray(sheet.merges) ? sheet.merges : []).some((range) => {
+          const [a, b] = String(range).split(':')
+          const from = parseCellRef(a)
+          const to = parseCellRef(b === undefined ? a : b)
+          if (from === null || to === null) return false
+          const inside = loc.row >= from.row && loc.row <= to.row && loc.col >= from.col && loc.col <= to.col
+          return inside && !(loc.row === from.row && loc.col === from.col)
+        })
+        if (merged) return '导出时会跳过 ' + ref + '：' + XLSX_SKIP_REASON.merged
+        const now = Array.isArray(sheet.rows) && Array.isArray(sheet.rows[loc.row]) && sheet.rows[loc.row][loc.col] !== undefined
+          ? String(sheet.rows[loc.row][loc.col]) : ''
+        if (now === edit.value) return '导出时会跳过 ' + ref + '：' + XLSX_SKIP_REASON.same
+      }
+      return '导出改后.xlsx 时会写 ' + ref + ' → ' + edit.value + '（以导出时的检查为准）'
     }
 
     let xlsxExporting = false
@@ -6337,7 +6381,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.3'
+    const PLUGIN_VERSION = '0.133.4'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7714,8 +7758,17 @@ window.__ModuleLoader__.load({
            不用再跑去左边的面板。 */
         /* 结论回写：把这条批注的回答写进文档。默认不动，用户点才写（0.100.0 起）。
            0.104：「追加到段后」是主按钮（不动原文，最安全），追加时自动变成引用块；
-           「写回这段」会替换原句，降级为次要按钮并要二次确认。 */
+           「写回这段」会替换原句，降级为次要按钮并要二次确认。
+           0.133.4：表格格子 / 纯文本文件上的批注不给这两个按钮（文件是只读预览，点了也只会被拒），
+           xlsx 格子改为一句「导出时会写 D3 → 值 / 会跳过：原因」。 */
+        (() => {
+          const verdict = cellExportVerdict(entry, props.doc, itemsOf(sessionId))
+          if (verdict === '') return null
+          return h('div', { className: 'dsha-thread-send dsha-thread-export', 'data-write': verdict.indexOf('导出改后') === 0 ? '1' : '0' },
+            h('span', { className: 'dsha-hint' }, verdict))
+        })(),
         entry.target === 'doc' && typeof entry.reply === 'string' && entry.reply.trim() !== ''
+          && !(entry.locator !== null && entry.locator !== undefined && (entry.locator.kind === 'cell' || entry.locator.kind === 'text'))
           ? h('div', { className: 'dsha-thread-send' },
             h('span', { className: 'dsha-hint' }, wbConfirm === '' ? '回答可以写进文档' : wbConfirm),
             h('div', { className: 'dsha-spacer' }),
@@ -11608,7 +11661,7 @@ window.__ModuleLoader__.load({
         fileKindOfName, isFileDoc, fileDocOf, fileOpenNotice, docForStorage, fileDocBlocks, docFingerprint, fileTargetExtra,
         /* 0.116 · P2 */
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
-        cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx,
+        cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
