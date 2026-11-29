@@ -6447,7 +6447,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.2'
+    const PLUGIN_VERSION = '0.136.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7086,6 +7086,17 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    /** 0.136.3 · 把选区 [start, end) 两端落在分隔符上的字（空格、|、换行）修掉；修完为空就原样返回空区间。 */
+    function trimTableSelection(full, start, end) {
+      const text = String(full === undefined || full === null ? '' : full)
+      let a = Math.max(0, start)
+      let b = Math.min(text.length, end)
+      const isSep = ch => ch === ' ' || ch === '|' || ch === '\n'
+      while (a < b && isSep(text[a])) a += 1
+      while (b > a && isSep(text[b - 1])) b -= 1
+      return { start: a, end: b }
+    }
+
     /** md 表格源码里一行的各格位置：[{ start, end }]（不含两边的管道），规则和 splitTableRow 一致（`\` 转义、反引号里的 | 不算）。 */
     function tableRowSegments(line) {
       const text = String(line)
@@ -7479,11 +7490,14 @@ window.__ModuleLoader__.load({
             if (allowCrossBlock !== true) return null
             return clipToBlockEnd(start, full)
           }
-          const end = tablePointOffset(table, range.endContainer, range.endOffset)
-          const text = full.slice(start, end)
-          if (end <= start || text.trim() === '' || text.replace(/[\s|]/gu, '') === '') return null
+          const rawEnd = tablePointOffset(table, range.endContainer, range.endOffset)
+          /* 0.136.3：两端落在格间分隔符（` | `、换行）上的字修掉再判格——短格子里拖选擦到边框，仍算单格；
+             真跨两格（两边都选到了字）照旧判跨格。 */
+          const trimmed = trimTableSelection(full, start, rawEnd)
+          const text = full.slice(trimmed.start, trimmed.end)
+          if (trimmed.end <= trimmed.start || text.trim() === '' || text.replace(/[\s|]/gu, '') === '') return null
           /* 0.136：整个选区落在同一格里才有 cell（写回某一格要用）；跨格是 null。 */
-          return { start, end, text, cell: tableCellAtOffsets(table, start, end) }
+          return { start: trimmed.start, end: trimmed.end, text, cell: tableCellAtOffsets(table, trimmed.start, trimmed.end) }
         }
         const before = document.createRange()
         before.selectNodeContents(blockElement)
@@ -9819,6 +9833,54 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open, wide])
 
+      /* 0.136.3 · [diag-bar] 一次性诊断（**下一版整段删掉**）：查「表格在正文顶部时划句工具条看不见」。
+         只读：工具条出现后量一次它在屏幕上的实际位置和预期位置，找第一个会让 position:fixed 退化的祖先
+         （transform / filter / contain / will-change）和第一个会裁切的祖先（overflow 非 visible），以及工具条中心那一点上实际是谁。
+         每个会话每种面板最多 6 行；只记结构（类名第一个、坐标、计算样式），不记正文。 */
+      React.useEffect(() => {
+        const bar = state.docToolbar
+        if (bar === null || bar === undefined) return undefined
+        const timer = window.setTimeout(() => {
+          try {
+            runtime.diagBar = runtime.diagBar || {}
+            const mode = embedded ? 'tab' : (wide ? 'wide' : 'float')
+            const key = (sessionTail(String(sessionId || '')) || 'none') + ':' + mode
+            const used = runtime.diagBar[key] || 0
+            if (used >= 6) return
+            runtime.diagBar[key] = used + 1
+            const els = Array.from(document.querySelectorAll('.dsha-toolbar'))
+            const el = els.length === 0 ? null : els[els.length - 1]
+            const name = node => (node === null || node === undefined ? '-' : (String(node.tagName || '').toLowerCase()
+              + (typeof node.className === 'string' && node.className.trim() !== '' ? '.' + node.className.trim().split(/\s+/u)[0] : '')))
+            const parts = ['[diag-bar]', 'n=' + String(used + 1), 'mode=' + mode, 'viewing=' + (viewing === null ? '0' : '1'),
+              'want=' + String(Math.round(bar.x)) + ',' + String(Math.round(bar.y - 46)), 'vh=' + String(window.innerHeight), 'count=' + String(els.length)]
+            if (el !== null) {
+              const r = el.getBoundingClientRect()
+              parts.push('got=' + String(Math.round(r.left)) + ',' + String(Math.round(r.top)) + ',' + String(Math.round(r.width)) + 'x' + String(Math.round(r.height)))
+              const cx = Math.round(r.left + r.width / 2)
+              const cy = Math.round(r.top + r.height / 2)
+              const hit = document.elementFromPoint(cx, cy)
+              parts.push('hitSelf=' + (hit !== null && el.contains(hit) ? '1' : '0'), 'hit=' + name(hit))
+              let cb = null
+              let clip = null
+              for (let node = el.parentElement; node !== null && node !== document.documentElement; node = node.parentElement) {
+                const cs = window.getComputedStyle(node)
+                if (cb === null && (cs.transform !== 'none' || cs.filter !== 'none' || /paint|layout|strict|content/u.test(String(cs.contain || ''))
+                  || /transform|filter/u.test(String(cs.willChange || '')))) cb = node
+                if (clip === null && (cs.overflow !== 'visible' || cs.overflowY !== 'visible')) clip = node
+                if (cb !== null && clip !== null) break
+              }
+              if (cb !== null) { const cr = cb.getBoundingClientRect(); parts.push('fixedRelTo=' + name(cb) + '@' + String(Math.round(cr.left)) + ',' + String(Math.round(cr.top))) } else parts.push('fixedRelTo=viewport')
+              if (clip !== null) { const kr = clip.getBoundingClientRect(); parts.push('clip=' + name(clip) + '@' + String(Math.round(kr.top)) + '-' + String(Math.round(kr.bottom))) } else parts.push('clip=-')
+            } else {
+              parts.push('got=none')
+            }
+            logLine(parts.join(' ').slice(0, 400))
+          } catch (error) { /* 诊断失败不影响任何东西 */ }
+        }, 60)
+        return () => window.clearTimeout(timer)
+      }, [state.docToolbar])
+
       /* 0.133.6 · 第 3 条：抽屉一打开，焦点落到第一条，↑↓ 就能走、Enter 打开线程卡（行上的 onKeyDown）。 */
       React.useEffect(() => {
         if (state.docDrawer !== true) return undefined
@@ -12144,7 +12206,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
