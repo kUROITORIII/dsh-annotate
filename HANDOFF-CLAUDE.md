@@ -57,6 +57,17 @@ Python 用：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\
 5. `git -c user.name="kUROITORIII" -c user.email="kUROITORIII@users.noreply.github.com" commit -m "..."` → `push` → `git tag -a v<版本>` → `git push --tags` → `gh release create v<版本> --repo kUROITORIII/dsh-annotate --title "..." --notes-file docs/releases/v<版本>.md`（`gh` 在 `C:\Program Files\GitHub CLI\gh.exe`，已登录 kUROITORIII）
 6. 写日志：`E:\Memory\DSH工作日志\项目\dsh-annotate\工作日志\2026-11-26.md`（一天一个文件，追加；**主体一行带数字**）
 
+## 5.1 改 `client.js` 的暂存流程（2026-11-29 起，必须照做）
+
+`client.js` 一落盘就会被 DSH **热重载**。改到一半（比如先存了调用、还没加定义）存下去，用户的面板当场就是「文档面板渲染失败：X is not defined」——0.126 / 0.128.1 各出过一次，还让验收方以为是自己点歪了。所以：
+
+1. 把 `client.js` 拷到插件目录**之外**的暂存目录，所有编辑都在副本上做；
+2. 在副本上跑：`node --check <副本>`，以及 `DSHA_CLIENT=<副本路径> node .lab\test-payload.cjs`（测试脚本支持这个环境变量；不设就读插件里那份）；
+3. 全绿后，先确认插件里那份自上次提交起没被别人改过（`git diff --quiet HEAD -- client.js`），再在插件目录里**写成临时名、再改名覆盖**（同一个磁盘上改名是一步完成的），热重载只会吃到完整、测过的版本；
+4. 换完再在插件目录上跑一遍第 5 节的三条命令，然后提交。
+
+另：查问题需要临时诊断时，日志前缀固定（如 `[diag-xxx]`）、只记结构不记正文、限次数；查清后**整组删掉**，并把对应断言改成「已删干净」。
+
 ## 6. 别做的事
 
 - 不要重启 DSH、不要启停别的进程、不要动别的仓库（`computer-use` / `task-memory` / `turn-ledger` 都在跑）。

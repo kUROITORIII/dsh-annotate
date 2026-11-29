@@ -855,6 +855,13 @@ window.__ModuleLoader__.load({
 .dsha-say-input:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 70%,transparent)}
 /* 0.130.1：正文里有批注的句子是可以点的（点开线程卡）——给手型。 */
 .dsha-doc-span[data-mark]:not([data-mark="__pending__"]){cursor:pointer}
+/* ---- 0.131 · UI ⑥：行内代码一组色值 + 列表符号去重 ----
+   --dsha-code-*：本插件正文里的行内代码、和 better-sidebar 预览的覆盖样式共用这一组，两边同一个中性灰；
+   深浅主题都由 --dsw-alias-label-primary 混出来，不写死色值。 */
+:root{--dsha-code-bg:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);
+  --dsha-code-fg:var(--dsw-alias-label-primary);--dsha-code-radius:4px}
+/* 有序列表 / 任务项自己用 ::before 画「1.」「☐」，再留默认的圆点就成了「• 1.」——去掉默认圆点。 */
+.dsha-doc-li[data-num],.dsha-doc-li[data-task]{list-style:none}
 `
 
     function installStyles() {
@@ -865,6 +872,55 @@ window.__ModuleLoader__.load({
       element.textContent = CSS
       document.head.appendChild(element)
       return () => { element.remove() }
+    }
+
+    /* ------------------------------------------------ 0.131 · UI ⑥：better-sidebar 编辑器预览里的行内代码统一成中性灰
+       依赖它预览根容器上的语义属性 `data-dsh-md-surface`（[idec-probe] 2026-11-29 实测的层级：
+       code < li < ol < div._markdown_13jw0_5 < div < div.nArs4W_editorMd{data-dsh-md-surface} < div.nArs4W_editorMain）。
+       不挂带构建哈希的类名（nArs4W_* / _markdown_*_*），它们一升级就会变。
+       只改 background / color / border-radius；不动 font-family / 字号 / 行高（那是它排版的底盘）。
+       颜色走变量（和本插件正文里的行内代码同一组 --dsha-code-*，取不到就退回同样的 color-mix），深浅主题自动跟随。
+       有本地开关（「N 份 ▾ → 设置」）：开着才注入、关掉就移除；插件卸载时移除；页面上没有这个属性时这段样式什么都不命中。 */
+    const IDEC_OVERRIDE_ID = 'dsh-annotate-idec-override'
+
+    /** 纯函数：覆盖样式本体（属性选择器写两遍提高特异性，不用 !important）。 */
+    function idecOverrideCss() {
+      return '[data-dsh-md-surface][data-dsh-md-surface] :not(pre) > code{'
+        + 'background:var(--dsha-code-bg,color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent));'
+        + 'color:var(--dsha-code-fg,var(--dsw-alias-label-primary));'
+        + 'border-radius:var(--dsha-code-radius,4px)}'
+    }
+
+    /** 纯函数：要不要注入（本地开关，默认开）。 */
+    function idecOverrideWanted(snapshot) {
+      return snapshot === null || snapshot === undefined || snapshot.idecGray !== false
+    }
+
+    /** 跟着开关注入 / 移除那一段样式；返回卸载函数（移除样式 + 退订）。失败一律静默。 */
+    function installIdecOverride() {
+      const sync = () => {
+        try {
+          const existing = document.getElementById(IDEC_OVERRIDE_ID)
+          const want = idecOverrideWanted(state)
+          if (want && existing === null) {
+            const element = document.createElement('style')
+            element.id = IDEC_OVERRIDE_ID
+            element.textContent = idecOverrideCss()
+            document.head.appendChild(element)
+          } else if (!want && existing !== null) {
+            existing.remove()
+          }
+        } catch (error) { /* 静默：覆盖样式失败不影响任何功能 */ }
+      }
+      sync()
+      subscribers.add(sync)
+      return () => {
+        subscribers.delete(sync)
+        try {
+          const existing = document.getElementById(IDEC_OVERRIDE_ID)
+          if (existing !== null) existing.remove()
+        } catch (error) { /* 静默 */ }
+      }
     }
 
     /* ============ 0.113 · P0 性能：拖动合帧 / 缩放标记 / 测量 / 事件驱动扫描 ============ */
@@ -1058,7 +1114,7 @@ window.__ModuleLoader__.load({
     const TARGET_TTL = 60000
 
     function emptyState() {
-      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '' }
+      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true }
     }
 
     /** 聊天引文可以压空白；文件引文必须逐字保留换行，否则模型定位不到原文。 */
@@ -1435,6 +1491,9 @@ window.__ModuleLoader__.load({
           /* 文档下拉菜单里点过：没有设置页的显式覆盖时，以这条本地选择为准。 */
           base.autoDocLocal = true
         }
+        /* 0.131 · ⑥：编辑器预览行内代码灰底（本地开关）。只认显式的 false，其余（没存过 / 坏值）一律默认开。
+           待宿主：将来 Config 补同名字段后，Config 优先；Config 显式关掉时本地值不能把它盖回去。 */
+        if (parsed.idecGray === false) base.idecGray = false
         if (parsed.ui !== null && typeof parsed.ui === 'object') {          const ui = parsed.ui
           if (typeof ui.x === 'number' && typeof ui.y === 'number'
             && typeof ui.w === 'number' && typeof ui.h === 'number') {
@@ -1555,6 +1614,8 @@ window.__ModuleLoader__.load({
           docThreadBox: state.docThreadBox,
           docDrawerW: state.docDrawerW,
           autoDoc: state.autoDoc,
+          /* 0.131 · ⑥：编辑器预览行内代码灰底的本地开关（默认开）。 */
+          idecGray: state.idecGray !== false,
           dockDocTab: state.dockDocTab === true,
           hideDocBlocks: state.hideDocBlocks !== false,
           docSeen: typeof state.docSeen === 'string' ? state.docSeen : '',
@@ -6038,7 +6099,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.130.4'
+    const PLUGIN_VERSION = '0.131.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9970,8 +10031,8 @@ window.__ModuleLoader__.load({
               style: {
                 fontWeight: run.bold ? 700 : undefined,
                 fontFamily: run.code ? 'ui-monospace,Consolas,monospace' : undefined,
-                background: run.code ? 'rgba(127,127,127,.18)' : undefined,
-                borderRadius: run.code ? '3px' : undefined,
+                background: run.code ? 'var(--dsha-code-bg, rgba(127,127,127,.18))' : undefined,
+                borderRadius: run.code ? 'var(--dsha-code-radius, 3px)' : undefined,
                 padding: run.code ? '1px 3px' : undefined,
               },
             }, run.text)))
@@ -9981,7 +10042,7 @@ window.__ModuleLoader__.load({
               style: {
                 fontWeight: 700,
                 fontFamily: run.code ? 'ui-monospace,Consolas,monospace' : undefined,
-                background: run.code ? 'rgba(127,127,127,.18)' : undefined,
+                background: run.code ? 'var(--dsha-code-bg, rgba(127,127,127,.18))' : undefined,
                 padding: run.code ? '1px 3px' : undefined,
               },
             }, run.text)))
@@ -10077,8 +10138,8 @@ window.__ModuleLoader__.load({
               .filter(part => part !== '').join(' ') || undefined,
             color: piece.style.color === null ? undefined : piece.style.color,
             fontFamily: piece.style.code ? 'ui-monospace,Consolas,monospace' : undefined,
-            background: piece.style.code ? 'rgba(127,127,127,.18)' : undefined,
-            borderRadius: piece.style.code ? '3px' : undefined,
+            background: piece.style.code ? 'var(--dsha-code-bg, rgba(127,127,127,.18))' : undefined,
+            borderRadius: piece.style.code ? 'var(--dsha-code-radius, 3px)' : undefined,
             padding: piece.style.code ? '1px 2px' : undefined,
           }
           const content = piece.style.href === null
@@ -10366,6 +10427,19 @@ window.__ModuleLoader__.load({
                   h('span', null, '文档出现时自动打开'),
                   h('span', { className: 'dsha-nav-meta', 'data-on': store.autoDoc === false ? '0' : '1' },
                     store.autoDoc === false ? '关' : '开')),
+                /* 0.131 · ⑥：better-sidebar 编辑器预览里的行内代码用中性灰底（和本插件正文一致）。只存本地；
+                   待宿主：能重启那轮补 Config 同名字段，Config 优先。 */
+                h('div', {
+                  key: 'idec-gray',
+                  className: 'dsha-nav-item',
+                  title: '把右侧编辑器（better-sidebar）预览里的行内代码统一成和这里一样的中性灰底；关掉就恢复它自己的配色',
+                  onClick: () => {
+                    commit({ idecGray: store.idecGray === false }, true)
+                  },
+                },
+                  h('span', null, '编辑器预览的行内代码用灰底'),
+                  h('span', { className: 'dsha-nav-meta', 'data-on': store.idecGray === false ? '0' : '1' },
+                    store.idecGray === false ? '关' : '开')),
                 h('div', {
                   key: 'doc-dir',
                   className: 'dsha-nav-item',
@@ -11179,6 +11253,8 @@ window.__ModuleLoader__.load({
         AnnotateSurfaceView: AnnotateSurface,
         /* 0.130.1 · ⑥ 探针 */
         probeDescribe, probeLine, hasVisibleBackground, looksLikeCodePill, classLooksLikePreview,
+        /* 0.131 · UI ⑥ */
+        idecOverrideCss, idecOverrideWanted, installIdecOverride,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
@@ -11192,6 +11268,8 @@ window.__ModuleLoader__.load({
         runtime.ctx = ctx
 
         ctx.effect(() => installStyles(), 'annotate: styles')
+        /* 0.131 · UI ⑥：better-sidebar 编辑器预览的行内代码灰底（本地开关，默认开）。 */
+        ctx.effect(() => installIdecOverride(), 'annotate: 编辑器预览行内代码灰底')
         /* 0.113 · 窗口缩放期间挂 data-dsha-resizing（7.4）。 */
         ctx.effect(() => installResizeMarker(), 'annotate: 缩放标记')
         /* 0.113 · 性能账（7.2）：每 10 秒一行写进 /annotate-log；附只读调试口与扫描模式开关（7.3 A/B）。 */
