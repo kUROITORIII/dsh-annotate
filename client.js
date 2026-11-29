@@ -3124,6 +3124,7 @@ window.__ModuleLoader__.load({
     async function exportEditedXlsx(sessionId, doc) {
       if (xlsxExporting) return '正在导出，稍等'
       xlsxExporting = true
+      runtime.skipList = null
       try {
         const fileName = doc !== null && doc !== undefined && typeof doc.fileName === 'string' ? doc.fileName : ''
         if (fileName === '' || typeof sessionId !== 'string' || sessionId === '') return '导出失败：不知道是哪份文件'
@@ -3165,15 +3166,21 @@ window.__ModuleLoader__.load({
             if (!ok) return '没导出：浏览器没让下载，原表没动'
           }
         }
+        /* 0.133.9：跳过清单另存一份在内存里，面板提示上给「下载跳过清单」按钮——
+           连着两次下载，浏览器可能拦掉第二个；拦了就让用户自己点一下（用户亲手点一般不会被拦）。 */
+        let skipEntry = null
         if (skipped.length > 0) {
           const text = xlsxSkipListCsv(fileName, skipped)
+          skipEntry = { name: names.skip, text, notice: '' }
+          runtime.skipList = skipEntry
           if (written > 0) window.setTimeout(() => downloadText(names.skip, text, 'text/csv'), 300)
           else downloadText(names.skip, text, 'text/csv')
         }
-        if (written === 0) {
-          return '没有可写的格子，没生成改后.xlsx' + (skipped.length > 0 ? '；' + xlsxExportSummary(0, skipped).replace(/^改后\.xlsx：写入 0 格，/u, '') : '')
-        }
-        return xlsxExportSummary(written, skipped)
+        const message = written === 0
+          ? '没有可写的格子，没生成改后.xlsx' + (skipped.length > 0 ? '；' + xlsxExportSummary(0, skipped).replace(/^改后\.xlsx：写入 0 格，/u, '') : '')
+          : xlsxExportSummary(written, skipped)
+        if (skipEntry !== null) skipEntry.notice = message
+        return message
       } catch (error) {
         console.warn('[annotate] 改后.xlsx 导出失败', error)
         return '没导出：' + (error instanceof Error ? error.message : String(error)) + '，原表没动'
@@ -4144,7 +4151,7 @@ window.__ModuleLoader__.load({
     /** 根作用域的侧栏拿不到 inputActions，由会话作用域的按钮把它挂过来。
      *  `target` 是文件选区的唯一接缝：谁采到「文件 + 行号 + 原文」谁就往这里写，
      *  AnnotateSurface 消费后立刻清空，绝不跨批次残留。 */
-    const runtime = { actions: null, target: null, targetAt: 0, trace: '', ctx: null, replyScan: { refs: [], total: 0 }, replySeen: {}, lostCache: new Map(), autoOpen: {}, settingsForm: null, dockDispose: null, dockOn: null, docPurged: {}, diskSyncAt: {}, diskKnown: {}, chatBaseline: {}, settleLogged: {}, docBySid: {}, lastWrites: {} }
+    const runtime = { actions: null, target: null, targetAt: 0, trace: '', ctx: null, replyScan: { refs: [], total: 0 }, replySeen: {}, lostCache: new Map(), autoOpen: {}, settingsForm: null, dockDispose: null, dockOn: null, docPurged: {}, diskSyncAt: {}, diskKnown: {}, chatBaseline: {}, settleLogged: {}, docBySid: {}, lastWrites: {}, skipList: null }
 
     function freshTarget() {
       if (runtime.target === null) return null
@@ -6403,7 +6410,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.8'
+    const PLUGIN_VERSION = '0.133.9'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -11265,6 +11272,18 @@ window.__ModuleLoader__.load({
             typeof store.docNotice === 'string' && store.docNotice !== ''
               ? h('div', { className: 'dsha-file-notice', role: 'status' },
                 h('span', null, store.docNotice),
+                /* 0.133.9：这条提示是「改后.xlsx」导出的结果、且有跳过的格子 → 给一个手动下载跳过清单的按钮。 */
+                runtime.skipList !== null && runtime.skipList !== undefined && runtime.skipList.notice !== '' && runtime.skipList.notice === store.docNotice
+                  ? h('button', {
+                    type: 'button',
+                    className: 'dsha-mini',
+                    title: '浏览器没下载第二个文件时，点这里再下一次：' + runtime.skipList.name,
+                    onClick: () => {
+                      const one = runtime.skipList
+                      if (one !== null && one !== undefined) downloadText(one.name, one.text, 'text/csv')
+                    },
+                  }, '下载跳过清单')
+                  : null,
                 h('button', { type: 'button', className: 'dsha-mini', onClick: () => commit({ docNotice: '' }) }, '×'))
               : null,
             /* 0.115 派发：blocks 有内容 → Markdown（下面原有的循环，一行没动）；
