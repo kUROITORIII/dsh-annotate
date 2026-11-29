@@ -2863,6 +2863,13 @@ window.__ModuleLoader__.load({
       return Object.prototype.hasOwnProperty.call(STATUS_LABEL, key) ? STATUS_LABEL[key] : key
     }
 
+    /** 0.136.2 · 线程卡认表格批注用「屏幕上正在显示的那份」：screenDoc 优先，旧调用方没传就退回 doc。 */
+    function screenDocOf(props) {
+      if (props === null || props === undefined) return null
+      if (props.screenDoc !== null && props.screenDoc !== undefined) return props.screenDoc
+      return props.doc === undefined ? null : props.doc
+    }
+
     /** 0.136 · md 表格格内批注的 locator 片段：有格坐标才给（展开进 runtime.target / addAnnotation 的入参），没有就是空对象。 */
     function mdCellLocator(blockIndex, startChar, endChar, cell) {
       if (cell === null || cell === undefined || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) return {}
@@ -6440,7 +6447,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.1'
+    const PLUGIN_VERSION = '0.136.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8126,7 +8133,7 @@ window.__ModuleLoader__.load({
         /* 0.135：md 表格块上的批注不走「追加到段后 / 写回这段」（planWriteBack 拒绝表格块）。
            0.136：带格坐标（整个选区在同一格里）、且 AI 回复里有「新文：值」的，可以「写回这一格」——只改那一格的字，点两次确认；
            跨格的、没有新值的，说明为什么不能写。 */
-        entry.target === 'doc' && tableEntryOf(entry, props.doc)
+        entry.target === 'doc' && tableEntryOf(entry, screenDocOf(props))
           ? (() => {
             const cell = entry.locator !== null && entry.locator !== undefined ? entry.locator.cell : undefined
             const value = typeof entry.suggested === 'string' ? entry.suggested.trim() : ''
@@ -8137,6 +8144,11 @@ window.__ModuleLoader__.load({
             if (value === '') {
               return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
                 h('span', { className: 'dsha-hint' }, '表格里的这一格（' + cellLabel(cell.row, cell.col) + '）：AI 回复里有「新文：值」时，可以写回这一格'))
+            }
+            /* 0.136.2：正在看的是「N 份 ▾」里切过来的那份（不是当前文档）：和段落一样只能看、不能写回，说清楚，不给按钮。 */
+            if (props.doc === null || props.doc === undefined) {
+              return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
+                h('span', { className: 'dsha-hint' }, '现在看的是从「N 份 ▾」切过来的那份（不是当前文档），只能看、不能写回；新值「' + value + '」已记在这条批注上'))
             }
             return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
               h('span', { className: 'dsha-hint' }, wbConfirm === ''
@@ -8161,7 +8173,7 @@ window.__ModuleLoader__.load({
           : null,
         entry.target === 'doc' && typeof entry.reply === 'string' && entry.reply.trim() !== ''
           && !(entry.locator !== null && entry.locator !== undefined && (entry.locator.kind === 'cell' || entry.locator.kind === 'text'))
-          && !tableEntryOf(entry, props.doc)
+          && !tableEntryOf(entry, screenDocOf(props))
           ? h('div', { className: 'dsha-thread-send' },
             h('span', { className: 'dsha-hint' }, wbConfirm === '' ? '回答可以写进文档' : wbConfirm),
             h('div', { className: 'dsha-spacer' }),
@@ -11817,6 +11829,10 @@ window.__ModuleLoader__.load({
             sessionId,
             /* 0.128.2：结论写回只认面板上正在看的这份（看历史版时不给，写回本来就会拒绝）。 */
             doc: viewing === null ? doc : null,
+            /* 0.136.2：屏幕上正在显示的那份（在「N 份 ▾」里切过来看的那份，或当前文档）。
+               只用来认「这条批注挂在表格上」；写回仍只认上面的 doc（看切过来的那份时它是 null，写回会被拒）。
+               以前只传 doc，切过来看时它是 null → 认不出表格批注 → 卡片落到「追加到段后 / 写回这段」（真机实测）。 */
+            screenDoc: viewing === null ? doc : { key: viewing.key, blocks: viewBlocks, viewOnly: true },
             entryId: state.docThread.entryId,
             onClose: () => commit({ docThread: null }),
             style: { left: String(state.docThread.x) + 'px', top: String(state.docThread.y) + 'px' },
@@ -12128,7 +12144,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
