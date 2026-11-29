@@ -15,6 +15,7 @@ UI 美化 ⑥（最后一块）：**better-sidebar 编辑器预览里的行内�
 - **记录：better-sidebar 预览的真实 DOM**（0.130.4 探针 `[idec-probe]` 2026-11-29 07:05 实测，深色主题、better-sidebar 0.32.1）：
   `code < li < ol < div._markdown_13jw0_5 < div < div.nArs4W_editorMd{data-dsh-md-surface} < div.nArs4W_editorMain`，`n=20`，行内代码计算背景 `rgb(41, 41, 41)`。
   → 对方升级后先看这一行还对不对：探针每次页面加载最多写一行，留着当「失配哨兵」。
+  → **怎么读哨兵**：日志里的 `[idec-probe]` 行带 `fallback=1`，或者 chain 里**没有** `data-dsh-md-surface` = 覆盖样式可能已经失配（对方改了预览结构），需要按新的 chain 重新对选择器。chain 里还有 `data-dsh-md-surface` 且没有 `fallback=1` = 一切正常，不用管。
 - **风险**：依赖 better-sidebar 预览的 DOM 结构（`data-dsh-md-surface` 属性），对方大版本升级后可能失效；失效表现为行内代码恢复它原来的配色，**不影响功能**。
 - **深色主题下几乎看不出变化，是预期**：深色主题里它本来就是中性深灰（`rgb(41,41,41)`），「浅绿底」只在浅色主题出现；统一的效果主要在浅色主题下看得到。
 - **开关**：「N 份 ▾ → 设置 → 编辑器预览的行内代码用灰底」，默认开，存本地（和「文档出现时自动打开」同一套本地状态；只认显式的「关」，没存过 / 坏值一律当开）。
