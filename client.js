@@ -712,6 +712,62 @@ window.__ModuleLoader__.load({
   box-shadow:none!important;transition:none!important;animation:none!important}
 :root[data-dsha-dragging="1"]{cursor:grabbing}
 :root[data-dsha-dragging="1"] [class*="dsha-"]{user-select:none}
+/* ---- 0.128 · UI ③：批注卡片（抽屉 / 左侧批注面板的卡片 / 线程卡）——放在样式表最后，压过前面零散的旧规则 ----
+   规则：圆角 8（卡片、行）/ 10（浮起的线程卡）；正文 13、引文 12、元信息 11.5；
+   引文是一条中性灰竖线（不再一会儿橙一会儿蓝）；状态色只用四个：待发送 中性、已发送 主题色、已回复 成功色、没发出去 错误色；
+   颜色全走 --dsw-alias-*，不写死。 */
+.dsha-dot[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-label-secondary) 70%,transparent)}
+.dsha-dot[data-status="sent"]{background:var(--dsw-alias-brand-primary)}
+.dsha-dot[data-status="answered"]{background:var(--dsw-alias-state-success-primary,#3fb950)}
+.dsha-dot[data-status="resolved"]{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 55%,transparent)}
+.dsha-dot[data-status="failed"]{background:var(--dsw-alias-state-error-primary)}
+/* 抽屉 */
+.dsha-drawer-head{gap:6px;min-height:40px;padding:6px 10px;font-size:12.5px}
+.dsha-drawer-title{font-weight:600;color:var(--dsw-alias-label-primary)}
+.dsha-drawer-list{padding:8px;gap:4px}
+.dsha-drawer-row{gap:4px;padding:10px 12px;border-radius:8px;background:transparent;border:1px solid transparent;
+  transition:background .12s ease,border-color .12s ease}
+.dsha-drawer-row:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border-color:var(--dsw-alias-border-l1)}
+.dsha-drawer-row[data-status="failed"]{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent)}
+.dsha-drawer-quote{font-size:12px;line-height:1.55;padding-left:8px;-webkit-line-clamp:1;
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 45%,transparent)}
+.dsha-drawer-say{font-size:13px;line-height:1.55;color:var(--dsw-alias-label-primary)}
+.dsha-drawer-meta{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+.dsha-drawer-meta .dsha-dot{width:6px;height:6px}
+.dsha-drawer-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:48px 20px;text-align:center}
+.dsha-drawer-empty-title{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.dsha-drawer-empty-hint{max-width:240px;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
+/* 左侧批注面板的卡片 */
+.dsha-card{border-radius:8px;padding:10px 12px;gap:6px}
+.dsha-card[data-status="sent"]{opacity:.75}
+.dsha-card[data-status="failed"]{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent)}
+.dsha-card[data-lost="1"]{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);
+  background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 5%,var(--dsw-alias-bg-layer-2))}
+.dsha-card-quote{font-size:12px;line-height:1.55;padding-left:8px;border-radius:0;
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 45%,transparent)}
+.dsha-card-note{font-size:13px;line-height:1.55}
+.dsha-reply{font-size:12px;line-height:1.55;padding-left:8px;
+  border-left:2px solid var(--dsw-alias-state-success-primary,#3fb950)}
+.dsha-fail{font-size:12px;line-height:1.55}
+.dsha-tag{height:18px;line-height:18px;padding:0 6px;border-radius:4px;font-size:11px;letter-spacing:0;border:none;
+  color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}
+.dsha-tag[data-kind="edit"]{color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 14%,transparent)}
+.dsha-tag[data-kind="question"]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-tag[data-target="file"]{color:var(--dsw-alias-state-success-primary,#3fb950);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 14%,transparent)}
+/* 线程卡 */
+.dsha-thread{gap:10px;padding:12px;border-radius:10px;font-size:13px;box-shadow:0 16px 40px rgba(0,0,0,.36)}
+.dsha-thread-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dsha-thread-quote{border-radius:0;padding:2px 0 2px 8px;font-size:12px;background:transparent;
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 45%,transparent)}
+.dsha-thread-list{gap:8px}
+.dsha-msg-who{font-size:11px}
+.dsha-msg-text{padding:7px 10px;border-radius:8px;font-size:13px}
+.dsha-msg[data-who="me"] .dsha-msg-text{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-msg[data-who="ai"] .dsha-msg-text{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);
+  box-shadow:inset 2px 0 0 var(--dsw-alias-state-success-primary,#3fb950)}
+.dsha-thread .dsha-mini.dsha-close{border:none;background:transparent;color:var(--dsw-alias-label-secondary)}
+.dsha-thread .dsha-mini.dsha-close:hover{color:var(--dsw-alias-state-error-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent)}
 `
 
     function installStyles() {
@@ -2507,6 +2563,12 @@ window.__ModuleLoader__.load({
 
     /** 批注状态 → 导出里给人看的中文。 */
     const STATUS_LABEL = { queued: '待发送', sent: '已发送', answered: '已回复', resolved: '已解决', failed: '没发出去' }
+
+    /** 0.128 · UI ③：状态 → 给人看的字；认不出的原样返回（不吞掉新状态）。 */
+    function statusLabelOf(status) {
+      const key = String(status === undefined || status === null ? '' : status)
+      return Object.prototype.hasOwnProperty.call(STATUS_LABEL, key) ? STATUS_LABEL[key] : key
+    }
 
     /** 这条批注是不是挂在这份文件的单元格上（先认 ref.fileKey，旧条目认 docKey）。 */
     function isCellAnnotationOf(entry, docKey) {
@@ -5717,7 +5779,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.127.0'
+    const PLUGIN_VERSION = '0.128.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10445,21 +10507,29 @@ window.__ModuleLoader__.load({
                 className: 'dsha-mini',
                 onClick: () => commit({ docDrawer: false }),
               }, '收起 ›'),
-              h('span', null, '批注 ' + String(marksSorted.length)),
+              /* 0.128 · UI ③：标题 + 数字小胶囊（和左侧批注面板的 .dsha-count 同一个样子）。 */
+              h('span', { className: 'dsha-drawer-title' }, '批注'),
+              h('span', { className: 'dsha-count' }, String(marksSorted.length)),
               h('div', { className: 'dsha-spacer' })),
             h('div', { className: 'dsha-drawer-list' },
               marksSorted.length === 0
-                ? h('div', { className: 'dsha-empty' }, '这份文档还没有批注。')
+                /* 0.128 · UI ③：空态两行——说清楚「没有」和「怎么加」。 */
+                ? h('div', { className: 'dsha-drawer-empty' },
+                  h('div', { className: 'dsha-drawer-empty-title' }, '这份文档还没有批注'),
+                  h('div', { className: 'dsha-drawer-empty-hint' }, '在正文里选中一句话，点浮出的「批注」或右键，就能写下第一条。'))
                 : marksSorted.map(entry => h('div', {
                   key: entry.id,
                   className: 'dsha-drawer-row',
+                  'data-status': entry.status,
                   onClick: () => openThreadFor(entry),
                 },
                   h('div', { className: 'dsha-drawer-quote' }, String(entry.quote === undefined ? '' : entry.quote)),
-                  h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                  h('div', { className: 'dsha-drawer-say' },
+                    typeof entry.reply === 'string' && entry.reply !== '' ? entry.reply : String(entry.note === undefined ? '' : entry.note)),
+                  /* 0.128 · UI ③：状态从一个光秃秃的圆点变成「圆点 + 字」（待发送 / 已发送 / 已回复 / 没发出去）。 */
+                  h('div', { className: 'dsha-drawer-meta' },
                     h('span', { className: 'dsha-dot', 'data-status': entry.status }),
-                    h('div', { className: 'dsha-drawer-say' },
-                      typeof entry.reply === 'string' && entry.reply !== '' ? entry.reply : String(entry.note === undefined ? '' : entry.note)))))))
+                    h('span', { className: 'dsha-drawer-status' }, statusLabelOf(entry.status)))))))
           : null,
         state.docToolbar === null || state.docToolbar === undefined
           ? null
@@ -10810,6 +10880,8 @@ window.__ModuleLoader__.load({
         TableView, WorkbookView,
         /* 0.127 · UI ② */
         parseCellRef, mergePlan,
+        /* 0.128 · UI ③ */
+        statusLabelOf,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
