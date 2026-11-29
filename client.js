@@ -6337,7 +6337,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.2'
+    const PLUGIN_VERSION = '0.133.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8513,9 +8513,26 @@ window.__ModuleLoader__.load({
         }
         return all.slice(0, 18)
       }
-      const commitCell = (r, c, value) => {
+      /* 0.133.3 · 1a：最近一次写回（只记这一次）：{ r, c, before, after, mtime }。提示条上给「撤销」。 */
+      const [lastWrite, setLastWrite] = React.useState(null)
+      /* 写回成功后宿主回的新 mtime：文件重读回来之前就再改一格，用它当乐观锁的基准，别被自己上一次写判成 stale。 */
+      const knownMtimeRef = React.useRef(0)
+      const cellNow = (r, c) => (Array.isArray(rows[r]) && rows[r][c] !== undefined && rows[r][c] !== null ? String(rows[r][c]) : '')
+      const commitCell = (r, c, value, undoOf) => {
         const fileName = fileNameOfDoc()
         if (fileName === '' || typeof sessionId !== 'string' || sessionId === '') return
+        const undo = undoOf !== undefined && undoOf !== null
+        const before = cellNow(r, c)
+        const text = String(value === undefined || value === null ? '' : value)
+        /* 值没变就不写盘（双击后直接点走、选回原值）：以前也会整份重写一遍。 */
+        if (!undo && text === before) {
+          setEditor(null)
+          return
+        }
+        const docMtime = doc !== null && doc !== undefined && typeof doc.fileMtime === 'number' ? doc.fileMtime : 0
+        /* 乐观锁：撤销用那次写回宿主回的 mtime（严格：之后谁动过文件都拒绝）；平常用已知最新的。
+           0.133.3 前这里读的 mtime 字段 doc 上根本没有（叫 fileMtime），等于从没带过锁。 */
+        const expect = undo ? undoOf.mtime : Math.max(docMtime, knownMtimeRef.current)
         setSaving(String(r) + ':' + String(c))
         setNotice('')
         void (async () => {
@@ -8525,25 +8542,42 @@ window.__ModuleLoader__.load({
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
                 sid: sessionId, path: fileName, sheet,
-                row: r, col: c, value,
-                mtime: doc !== null && doc !== undefined && typeof doc.mtime === 'number' ? doc.mtime : undefined,
+                row: r, col: c, value: text,
+                mtime: typeof expect === 'number' && expect > 0 ? expect : undefined,
               }),
             })
             const data = await response.json()
             if (data !== null && data.ok === true) {
-              setNotice('已写回 ' + cellLabel(r, c) + '：' + String(value))
+              if (typeof data.mtime === 'number') knownMtimeRef.current = data.mtime
+              if (undo) {
+                setLastWrite(null)
+                setNotice('已撤销 ' + cellLabel(r, c) + '：回到「' + text + '」')
+              } else {
+                setLastWrite({ r, c, before, after: text, mtime: typeof data.mtime === 'number' ? data.mtime : 0 })
+                setNotice('已写回 ' + cellLabel(r, c) + '：' + text)
+              }
               setEditor(null)
               if (typeof props.onChanged === 'function') props.onChanged()
             } else {
               const why = data === null ? '' : String(data.reason === undefined ? '' : data.reason)
-              setNotice(why === 'stale' ? '文件在别处被改过，先重新打开再改' : ('没写回：' + (why === '' ? '未知原因' : why)))
+              if (undo) {
+                setLastWrite(null)
+                setNotice(why === 'stale' ? '文件已变，撤销取消（' + cellLabel(r, c) + ' 没动）' : '没撤销：' + (why === '' ? '未知原因' : why))
+              } else {
+                setNotice(why === 'stale' ? '文件在别处被改过，先重新打开再改' : ('没写回：' + (why === '' ? '未知原因' : why)))
+              }
             }
           } catch (error) {
-            setNotice('没写回：连不上宿主')
+            setNotice(undo ? '没撤销：连不上宿主' : '没写回：连不上宿主')
           } finally {
             setSaving('')
           }
         })()
+      }
+      /** 撤销最近那一次写回：只回那一格、写回之前的值；文件之后被改过（mtime 不对）就拒绝。 */
+      const undoLastWrite = () => {
+        if (lastWrite === null || saving !== '') return
+        commitCell(lastWrite.r, lastWrite.c, lastWrite.before, lastWrite)
       }
       const byCell = new Map()
       for (const entry of (Array.isArray(props.marks) ? props.marks : [])) {
@@ -8844,7 +8878,16 @@ window.__ModuleLoader__.load({
             : null),
         pickerNode,
         (saving === '' ? null : h('div', { className: 'dsha-tv-foot' }, '正在写回 ' + saving + '…')),
-        (notice === '' ? null : h('div', { className: 'dsha-tv-foot' }, notice)))
+        (notice === '' ? null : h('div', { className: 'dsha-tv-foot' },
+          notice,
+          lastWrite !== null && saving === '' && notice.indexOf('已写回 ') === 0
+            ? h('button', {
+              type: 'button',
+              className: 'dsha-mini dsha-tv-undo',
+              title: '把 ' + cellLabel(lastWrite.r, lastWrite.c) + ' 改回「' + lastWrite.before + '」（只撤这一次；文件之后被改过就不撤）',
+              onClick: undoLastWrite,
+            }, '撤销')
+            : null)))
     }
 
     /**
