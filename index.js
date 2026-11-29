@@ -418,7 +418,8 @@ async function listSessionDocs(root, sessionId, opts) {
       if (name.endsWith('.md') === true || name === META_NAME) continue
       /* 0.118.1：写回时留的 `.bak`、Office 的 `~$` 锁文件、临时文件都不要列进来 ——
          它们出现在列表里只会让用户点到一个「不支持预览」的死行。 */
-      if (/\.bak$|\.tmp$|^~\$/u.test(name) === true) continue
+      /* 0.134：时间戳备份（`.bak-YYYYMMDD-HHMMSS[-N]`）也不列；`_trash` 是目录，下面 isFile 已经挡掉。 */
+      if (/\.bak$|\.bak-\d{8}-\d{6}(?:-\d+)?$|\.tmp$|^~\$/u.test(name) === true) continue
       const full = path.join(dir, name)
       let stat = null
       try {
@@ -1211,9 +1212,81 @@ function setCellInCsv(text, row, col, value) {
   return (bom ? '\uFEFF' : '') + out
 }
 
+/* ------------------------------------------------ 0.134 · 1b：每次写回都留一份带时间戳的备份 */
+/*
+ * 原来的 `<文件名>.bak` 不动（第一次写之前的原件，只留最早那份）。
+ * 另外每次真正落盘之前，把当时的文件拷成 `<文件名>.bak-YYYYMMDD-HHMMSS`（本地时间；同一秒再写就加 -2、-3…）。
+ * 同一个文件最多留 STAMP_BACKUP_KEEP 份；多出来的最老那几份挪进同目录的 `_trash/`，**不删**。
+ * 备份失败（权限 / 磁盘满）不拦写回：只把原因回给调用方记日志。
+ */
+const STAMP_BACKUP_KEEP = 10
+
+/** `YYYYMMDD-HHMMSS`（本地时间）。 */
+function backupStamp(date) {
+  const d = date instanceof Date ? date : new Date()
+  const pad = v => String(v).padStart(2, '0')
+  return String(d.getFullYear()) + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds())
+}
+
+/** name 是不是 fileName 的时间戳备份（`<fileName>.bak-YYYYMMDD-HHMMSS` 或带 `-N` 后缀）。 */
+function isStampBackupOf(fileName, name) {
+  const head = String(fileName) + '.bak-'
+  return String(name).startsWith(head) && /^\d{8}-\d{6}(?:-\d+)?$/u.test(String(name).slice(head.length))
+}
+
+/** 排序键：时间戳 + 三位后缀（没后缀算 000），按它排就是先后顺序。 */
+function stampBackupKey(fileName, name) {
+  const rest = String(name).slice(String(fileName).length + 5)
+  const m = /^(\d{8}-\d{6})(?:-(\d+))?$/u.exec(rest)
+  return m === null ? rest : m[1] + '-' + String(m[2] === undefined ? 0 : Number(m[2])).padStart(3, '0')
+}
+
+/** 拷一份时间戳备份，返回备份文件名。 */
+async function stampBackup(full, now) {
+  const dir = path.dirname(full)
+  const base = path.basename(full)
+  const stamp = backupStamp(now)
+  let name = base + '.bak-' + stamp
+  for (let n = 2; n < 1000; n += 1) {
+    try {
+      await fs.access(path.join(dir, name))
+    } catch (error) {
+      break
+    }
+    name = base + '.bak-' + stamp + '-' + String(n)
+  }
+  await fs.copyFile(full, path.join(dir, name))
+  return name
+}
+
+/** 只留最新 keep 份时间戳备份，更老的挪进 `<dir>/_trash/`（重名加 `.dup-N`），返回挪走的文件名。 */
+async function pruneStampBackups(dir, fileName, keep) {
+  const all = (await fs.readdir(dir)).filter(name => isStampBackupOf(fileName, name))
+  all.sort((a, b) => stampBackupKey(fileName, a).localeCompare(stampBackupKey(fileName, b)))
+  const over = all.slice(0, Math.max(0, all.length - keep))
+  if (over.length === 0) return []
+  const trash = path.join(dir, '_trash')
+  await fs.mkdir(trash, { recursive: true })
+  const moved = []
+  for (const name of over) {
+    let target = path.join(trash, name)
+    for (let n = 2; n < 1000; n += 1) {
+      try {
+        await fs.access(target)
+      } catch (error) {
+        break
+      }
+      target = path.join(trash, name + '.dup-' + String(n))
+    }
+    await fs.rename(path.join(dir, name), target)
+    moved.push(name)
+  }
+  return moved
+}
+
 /**
  * 改一个单元格并写回磁盘。csv 直接重写；xlsx 换 sheet xml 后重新打包。
- * 写之前先留一份 `<文件名>.bak`（只留最早那份，不覆盖）。
+ * 写之前先留一份 `<文件名>.bak`（只留最早那份，不覆盖）；0.134 起落盘前再留一份时间戳备份（见上）。
  * @returns {Promise<{status: number, body: object}>}
  */
 async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value, expectMtime) {
@@ -1265,9 +1338,20 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
       return { status: 500, body: { ok: false, reason: 'write-check-failed' } }
     }
   }
+  /* 0.134 · 1b：落盘前留时间戳备份、超出的挪 _trash。任何一步失败都不拦写回，原因回给调用方记日志。 */
+  let backup = ''
+  let backupError = ''
+  try {
+    backup = await stampBackup(resolved.full, new Date())
+    await pruneStampBackups(path.dirname(resolved.full), resolved.name, STAMP_BACKUP_KEEP)
+  } catch (error) {
+    backupError = error instanceof Error ? error.message : String(error)
+  }
   await fs.writeFile(resolved.full, next)
   const after = await fs.stat(resolved.full)
-  return { status: 200, body: { ok: true, row, col, value: text, mtime: after.mtimeMs } }
+  const body = { ok: true, row, col, value: text, mtime: after.mtimeMs, backup }
+  if (backupError !== '') body.backupError = backupError
+  return { status: 200, body }
 }
 
 /* ------------------------------------------------ 0.133 · 「改后.xlsx」：另存一份，原文件只读 */
@@ -1488,6 +1572,12 @@ function registerFileRoute(ctx, config) {
             const out = await writeSessionCell(
               root, body.sid || '', body.path || '', body.sheet, Number(body.row), Number(body.col), body.value, body.mtime,
             )
+            /* 0.134：时间戳备份失败不拦写回，只记一行日志。 */
+            if (out.body !== null && out.body !== undefined && typeof out.body.backupError === 'string' && out.body.backupError !== '') {
+              try {
+                ctx.logger?.warn?.(`[dsh-annotate] 时间戳备份失败（写回照常）：${out.body.backupError}`)
+              } catch (logError) { /* 日志失败不影响返回 */ }
+            }
             sendJson(res, out.status, out.body)
             return
           }
