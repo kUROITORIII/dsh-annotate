@@ -2539,6 +2539,10 @@ window.__ModuleLoader__.load({
       if (current !== null && current !== undefined && current.local === true) return
       const blocks = parseMarkdownDoc(newest.text)
       runtime.docWhy = 'disk-new'
+      /* [diag-auto]：磁盘上来了新文档（插件自己的 doc 工具写的就走这里，不经过聊天扫描）。只记，不打开。下一版删。 */
+      diagAutoLine(['disk-new', 'sid=' + diagAutoSid(sessionId), 'active=' + diagAutoSid(state.active), 'docSid=' + diagAutoSid(state.docSid),
+        'autoDoc=' + (state.autoDoc === false ? '0' : '1'), 'alreadyOpened=' + (runtime.autoOpen[sessionId] === true ? '1' : '0'),
+        'firstSync=' + (firstSync === true ? '1' : '0'), 'docOpen=' + (state.docOpen === true ? '1' : '0')])
       /* 新文件来了就退出历史版，否则正文被 docPick 锁着不换。 */
       if (state.docPick !== '' || state.docView !== null) commit({ docPick: '', docView: null })
       putDoc({
@@ -6463,7 +6467,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.137.0'
+    const PLUGIN_VERSION = '0.137.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8516,15 +8520,65 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 0.137.1 · [diag-auto] 一次性诊断（只读、限额、下一版删）：自动打开文档走到了哪一步。
+     * 同一个会话、同一行内容只记一次（tick 每 1.5 秒一拍，流式输出时 dirty 会一直被置上）；总共最多 DIAG_AUTO_MAX 行。
+     */
+    const DIAG_AUTO_MAX = 40
+    function diagAutoLine(parts) {
+      try {
+        const line = '[diag-auto] ' + parts.join(' ')
+        const seen = runtime.diagAutoSeen === undefined ? (runtime.diagAutoSeen = {}) : runtime.diagAutoSeen
+        if (seen[line] === true) return
+        const count = typeof runtime.diagAutoCount === 'number' ? runtime.diagAutoCount : 0
+        if (count >= DIAG_AUTO_MAX) return
+        seen[line] = true
+        runtime.diagAutoCount = count + 1
+        logLine(line)
+      } catch (error) { /* 诊断失败不影响任何功能 */ }
+    }
+    /** [diag-auto]：found 只记有没有、长度和第一行标题（截 20 字），不记正文。 */
+    function diagAutoFound(found) {
+      if (typeof found !== 'string') return 'null'
+      const head = /^#{1,6}\s+(.+)$/mu.exec(found)
+      return 'len:' + String(found.length) + (head === null ? '' : ':' + head[1].trim().slice(0, 20).replace(/\s+/gu, '_'))
+    }
+    /** [diag-auto]：会话 id 只记尾 8 位（和日志里别处一样）。 */
+    function diagAutoSid(sessionId) {
+      return typeof sessionId === 'string' && sessionId !== '' ? sessionTail(sessionId) : '-'
+    }
+
     /** 这个会话里第一次出现对话文档时，自动把「文档」页签推出来（每个会话只做一次）。 */
-    function maybeOpenDocTab(sessionId) {
+    function maybeOpenDocTab(sessionId, why) {
+      /* [diag-auto]：每次进来都记（去重 + 限额）；三个提前 return 各自带上走到哪一步。下一版删。 */
+      const wasOpened = runtime.autoOpen[sessionId] === true
+      const diag = (tail) => diagAutoLine(['sid=' + diagAutoSid(sessionId), 'docSid=' + diagAutoSid(state.docSid),
+        'autoDoc=' + (state.autoDoc === false ? '0' : '1'), 'alreadyOpened=' + (wasOpened ? '1' : '0'),
+        'dock=' + (state.dockDocTab === true ? '1' : '0'), 'tickDirty=' + (why === 'tick-dirty' ? '1' : '0'), ...tail])
       if (sessionId === null || sessionId === '') return
-      if (state.autoDoc === false) return
-      if (runtime.autoOpen[sessionId] === true) return
+      if (state.autoDoc === false) {
+        diag(['found=-', 'opened=-', 'stop=autoDoc-off'])
+        return
+      }
+      if (runtime.autoOpen[sessionId] === true) {
+        diag(['found=-', 'opened=-', 'stop=already-opened'])
+        return
+      }
       const scan = scanDocBlocks()
-      if (scan === null || scan.found === null) return
+      if (scan === null || scan.found === null) {
+        diag(['found=null', 'opened=-', 'stop=no-doc-block'])
+        return
+      }
       runtime.autoOpen[sessionId] = true
-      openDocTab()
+      let opened = ''
+      try {
+        opened = String(openDocTab())
+      } catch (error) {
+        opened = 'throw:' + String(error !== null && error !== undefined && error.name !== undefined ? error.name : error)
+        diag(['found=' + diagAutoFound(scan.found), 'opened=' + opened])
+        throw error
+      }
+      diag(['found=' + diagAutoFound(scan.found), 'opened=' + opened])
     }
 
     /** 独立的后台回执循环：聊天流真的变了才扫，别每 1.5s 白逛一遍整棵 DOM。 */
@@ -8572,10 +8626,13 @@ window.__ModuleLoader__.load({
           if (dirty === true && hasActive) {
             dirty = false
             try {
-              maybeOpenDocTab(sessionId)
+              maybeOpenDocTab(sessionId, 'tick-dirty')
             } catch (error) {
               /* 下一轮再试 */
             }
+          } else if (dirty === true) {
+            /* [diag-auto]：聊天变了，但 active 是空的 —— maybeOpenDocTab 根本不会被调到。记一行，下一版删。 */
+            diagAutoLine(['stop=no-active', 'active=-', 'docSid=' + diagAutoSid(state.docSid), 'autoDoc=' + (state.autoDoc === false ? '0' : '1')])
           }
           /* 回执配对别跟脏标记绑死：聊天流的节点被换掉、或者锚点那一拍刚好没有变化，
              都会让批注「一直蓝着不收绿」。它自己会先判有没有待回复的批注，空跑很便宜。 */
@@ -12274,7 +12331,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diagAutoFound, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
