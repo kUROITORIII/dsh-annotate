@@ -2612,12 +2612,24 @@ window.__ModuleLoader__.load({
       return lines.map(line => (line.trim() === '' ? '>' : '> ' + line)).join('\n')
     }
 
-    /** 按标题后缀给个类型图标；认不出就当普通文档。 */
+    /**
+     * 按标题后缀给个类型图标（0.124.1 起分得更细）。
+     * 用几何符号而不是 emoji：面板是等宽叠字环境，emoji 会跳字体、行高也不稳。
+     */
     function typeIconOf(title) {
       const text = String(title === undefined || title === null ? '' : title)
-      if (/\.(xlsx|xls|csv)$/iu.test(text)) return '\u25A6'
-      if (/\.(pptx|ppt)$/iu.test(text)) return '\u25EB'
-      if (/\.(docx|doc)$/iu.test(text)) return '\u25A4'
+      /* 表格：能看到格子 */
+      if (/\.(xlsx|xls|csv|tsv)$/iu.test(text)) return '\u25A6'
+      /* 幻灯片：两个叠起来的矩形 */
+      if (/\.(pptx|ppt|key)$/iu.test(text)) return '\u25EB'
+      /* Word / PDF：一页带折角 */
+      if (/\.(docx|doc|pdf)$/iu.test(text)) return '\u25A5'
+      /* 代码：比文档多一道斜杠，和 md 区分开 */
+      if (/\.(js|mjs|cjs|ts|tsx|jsx|json|py|ps1|sh|bat|cmd|css|html|yml|yaml|toml|sql|go|rs|java|c|cc|cpp|h|hpp|lua|rb|php)$/iu.test(text)) return '\u2318'
+      /* 纯文本 / 日志：几条横线 */
+      if (/\.(txt|log|ini|cfg|conf|env)$/iu.test(text)) return '\u2261'
+      /* 图片 */
+      if (/\.(png|jpe?g|gif|webp|svg|bmp)$/iu.test(text)) return '\u25E7'
       return '\u25A4'
     }
 
@@ -5542,7 +5554,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.124.0'
+    const PLUGIN_VERSION = '0.124.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
