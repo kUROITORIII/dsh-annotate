@@ -1310,11 +1310,17 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
   if (typeof expectMtime === 'number' && Number.isFinite(expectMtime) && Math.abs(stat.mtimeMs - expectMtime) > 1) {
     return { status: 409, body: { ok: false, reason: 'stale' } }
   }
+  /* 0.134.2：`.bak` 只能被创建、不能被覆盖——COPYFILE_EXCL，EEXIST = 已经有了、跳过。
+     以前先 fs.access 预检，任何错误都当「不存在」再 copyFile（默认覆盖），没权限 / 被锁时会盖掉这份最早的原件。
+     别的错误不拦写回（时间戳备份照样会留），只回给调用方记日志。 */
   const bak = resolved.full + '.bak'
+  let bakError = ''
   try {
-    await fs.access(bak)
+    await fs.copyFile(resolved.full, bak, COPY_EXCL)
   } catch (error) {
-    await fs.copyFile(resolved.full, bak)
+    if (error === null || error === undefined || error.code !== 'EEXIST') {
+      bakError = error instanceof Error ? error.message : String(error)
+    }
   }
   const text = String(value === undefined || value === null ? '' : value)
   let next = null
@@ -1358,6 +1364,7 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
   const after = await fs.stat(resolved.full)
   const body = { ok: true, row, col, value: text, mtime: after.mtimeMs, backup }
   if (backupError !== '') body.backupError = backupError
+  if (bakError !== '') body.bakError = bakError
   return { status: 200, body }
 }
 
@@ -1583,6 +1590,12 @@ function registerFileRoute(ctx, config) {
             if (out.body !== null && out.body !== undefined && typeof out.body.backupError === 'string' && out.body.backupError !== '') {
               try {
                 ctx.logger?.warn?.(`[dsh-annotate] 时间戳备份失败（写回照常）：${out.body.backupError}`)
+              } catch (logError) { /* 日志失败不影响返回 */ }
+            }
+            /* 0.134.2：`.bak`（第一次写之前的原件）建不出来，同样只记日志。 */
+            if (out.body !== null && out.body !== undefined && typeof out.body.bakError === 'string' && out.body.bakError !== '') {
+              try {
+                ctx.logger?.warn?.(`[dsh-annotate] .bak 原件备份失败（写回照常）：${out.body.bakError}`)
               } catch (logError) { /* 日志失败不影响返回 */ }
             }
             sendJson(res, out.status, out.body)
