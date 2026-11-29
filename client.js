@@ -1283,7 +1283,14 @@ window.__ModuleLoader__.load({
       if (raw === null || raw === undefined || typeof raw !== 'object') return null
       const int = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0)
       if (raw.kind === 'md') {
-        return { kind: 'md', blockIndex: int(raw.blockIndex), startChar: int(raw.startChar), endChar: int(raw.endChar) }
+        const out = { kind: 'md', blockIndex: int(raw.blockIndex), startChar: int(raw.startChar), endChar: int(raw.endChar) }
+        /* 0.136：md 表格格内批注带格坐标（row 含表头、从 0 起）；不带 cell 的是块级批注（含跨格）。 */
+        const cell = raw.cell
+        if (cell !== null && cell !== undefined && typeof cell === 'object'
+          && Number.isInteger(cell.row) && cell.row >= 0 && Number.isInteger(cell.col) && cell.col >= 0) {
+          out.cell = { row: cell.row, col: cell.col }
+        }
+        return out
       }
       if (raw.kind === 'cell') {
         return { kind: 'cell', sheet: typeof raw.sheet === 'string' ? raw.sheet : '', row: int(raw.row), col: int(raw.col) }
@@ -2856,6 +2863,12 @@ window.__ModuleLoader__.load({
       return Object.prototype.hasOwnProperty.call(STATUS_LABEL, key) ? STATUS_LABEL[key] : key
     }
 
+    /** 0.136 · md 表格格内批注的 locator 片段：有格坐标才给（展开进 runtime.target / addAnnotation 的入参），没有就是空对象。 */
+    function mdCellLocator(blockIndex, startChar, endChar, cell) {
+      if (cell === null || cell === undefined || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)) return {}
+      return { locator: { kind: 'md', blockIndex, startChar, endChar, cell: { row: cell.row, col: cell.col } } }
+    }
+
     /** 0.135 · 这条 md 批注挂在一个表格块上（按卡片对着的那份文档的 blocks[blockIndex] 判）。 */
     function tableEntryOf(entry, doc) {
       if (entry === null || entry === undefined || doc === null || doc === undefined || !Array.isArray(doc.blocks)) return false
@@ -4139,7 +4152,8 @@ window.__ModuleLoader__.load({
         const patch = { ...entry, status: 'answered', reply: clean, repliedAt: Date.now(), thread }
         /* 模型建议改原文时只记建议，绝不覆盖用来定位的引文。
            0.133：表格格子走自己那条（短值如 12 / 是 也收）；md 段落仍要求至少 4 个字，两条不共用。 */
-        const isCell = entry.locator !== null && entry.locator !== undefined && entry.locator.kind === 'cell'
+        const isCell = entry.locator !== null && entry.locator !== undefined
+          && (entry.locator.kind === 'cell' || (entry.locator.kind === 'md' && entry.locator.cell !== undefined && entry.locator.cell !== null))
         if (isCell) {
           const value = cellSuggestionOf(clean)
           if (value !== '') patch.suggested = value
@@ -4279,7 +4293,8 @@ window.__ModuleLoader__.load({
       /* 0.133：有表格格子时多一行提示，让回复带上「新文：值」——「改后.xlsx」只认这一行，不从整段话里猜。
          放在标题下面（引用块里），不动消息末尾：配对锚点取的是末尾 24 个字。 */
       const hasCell = all.some(entry => entry !== null && entry !== undefined && entry.locator !== null
-        && entry.locator !== undefined && typeof entry.locator === 'object' && entry.locator.kind === 'cell')
+        && entry.locator !== undefined && typeof entry.locator === 'object'
+        && (entry.locator.kind === 'cell' || (entry.locator.kind === 'md' && entry.locator.cell !== undefined && entry.locator.cell !== null)))
       const hint = hasCell ? ['> 表格格子要改值的，请在那条回复最后单独写一行「新文：新值」（只写值本身）'] : []
       return {
         text: ['> ' + head, ...hint, '', ...lines].join('\n'),
@@ -6425,7 +6440,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.135.0'
+    const PLUGIN_VERSION = '0.136.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7041,6 +7056,149 @@ window.__ModuleLoader__.load({
       const table = blockElement.querySelector('table')
       return table === null || table === undefined ? null : table
     }
+
+    /* ---------------------------------------------------------------- 0.136 · md 表格写回某一格 */
+
+    /**
+     * 选区 [start, end)（tablePlainText 口径）是不是整个落在同一格里：是就返回 { row, col }（row 从 0 起，表头是 0），否则 null。
+     * 跨格的选区没有单一目标格，不能写回。按屏幕上每格的文字长度算，和 tablePointOffset 同一口径。
+     */
+    function tableCellAtOffsets(table, start, end) {
+      if (!(end > start)) return null
+      let cursor = 0
+      const rows = Array.from(table.rows)
+      for (let r = 0; r < rows.length; r += 1) {
+        const cells = Array.from(rows[r].cells)
+        for (let c = 0; c < cells.length; c += 1) {
+          const length = String(cells[c].textContent || '').length
+          if (start >= cursor && end <= cursor + length) return { row: r, col: c }
+          cursor += length + (c < cells.length - 1 ? TABLE_CELL_SEP.length : 0)
+        }
+        if (r < rows.length - 1) cursor += TABLE_ROW_SEP.length
+      }
+      return null
+    }
+
+    /** md 表格源码里一行的各格位置：[{ start, end }]（不含两边的管道），规则和 splitTableRow 一致（`\` 转义、反引号里的 | 不算）。 */
+    function tableRowSegments(line) {
+      const text = String(line)
+      const pipes = []
+      let inCode = false
+      let escaped = false
+      for (let at = 0; at < text.length; at += 1) {
+        const ch = text[at]
+        if (escaped) { escaped = false; continue }
+        if (ch === '\\') { escaped = true; continue }
+        if (ch === '`') { inCode = !inCode; continue }
+        if (ch === '|' && !inCode) pipes.push(at)
+      }
+      const bounds = [-1, ...pipes, text.length]
+      const segments = bounds.slice(0, -1).map((at, i) => ({ start: at + 1, end: bounds[i + 1] }))
+      const trimmed = text.trim()
+      if (pipes.length > 0 && trimmed.startsWith('|') && text.slice(segments[0].start, segments[0].end).trim() === '') segments.shift()
+      if (segments.length > 1 && trimmed.endsWith('|') && text.slice(segments[segments.length - 1].start, segments[segments.length - 1].end).trim() === '') segments.pop()
+      return segments
+    }
+
+    /** md 源码里每张表的行范围 [{ start, end }]（end 不含），判定规则照抄 parseMarkdownDoc（表格先于围栏判断，围栏里的不算）。 */
+    function tableSourceRegions(lines) {
+      const plain = lines.map(line => String(line).replace(/\r$/u, ''))
+      const out = []
+      let inCode = false
+      for (let cursor = 0; cursor < plain.length; cursor += 1) {
+        const line = plain[cursor]
+        if (!inCode && line.indexOf('|') >= 0 && cursor + 1 < plain.length && isTableDivider(plain[cursor + 1])) {
+          const start = cursor
+          cursor += 2
+          while (cursor < plain.length && plain[cursor].indexOf('|') >= 0 && plain[cursor].trim() !== '') cursor += 1
+          out.push({ start, end: cursor })
+          cursor -= 1
+          continue
+        }
+        if (/^\s*```/u.test(line)) inCode = !inCode
+      }
+      return out
+    }
+
+    /**
+     * 0.136 · 写回 md 表格的某一格（纯函数，只算不写）。
+     * source：整份 md 源码；ordinal：这是文档里第几张表（从 0 起）；row / col：格坐标（表头是第 0 行，分隔行不算）；
+     * value：要写的新值；expect：{ rows（屏幕上那个块的 rows）, quote（批注引文，可选） }。
+     * 只改那一行里那一格的字（`\` `|` 反引号转义，前后空格照原样），其余字节一个不动；
+     * 改完重新解析核对：块数、其它块、表格行列、其它格都必须和原来一样，否则放弃。
+     * @returns {{ ok: true, source: string, line: number } | { ok: false, reason: string }}
+     */
+    function planTableCellWriteBack(source, ordinal, row, col, value, expect) {
+      const fail = reason => ({ ok: false, reason })
+      const text = String(source === undefined || source === null ? '' : source)
+      const v = String(value === undefined || value === null ? '' : value).trim()
+      if (v === '') return fail('新值是空的，没有可写的')
+      if (/[\r\n]/u.test(v)) return fail('新值里有换行，表格的一格写不下')
+      if (runsText(parseInlineRuns(v)) !== v) return fail('新值里有会被当成格式的符号（比如 ** 或 `），写回后显示会和新值不一样，所以不写')
+      if (!Number.isInteger(ordinal) || ordinal < 0 || !Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0) return fail('格子坐标不对，不写')
+      const lines = text.split('\n')
+      const regions = tableSourceRegions(lines)
+      const before = parseMarkdownDoc(text)
+      const tables = before.filter(block => block.kind === 'table')
+      if (regions.length !== tables.length || ordinal >= regions.length) return fail('在文档里找不到这张表（文档可能刚被改过），先重新打开再写')
+      const region = regions[ordinal]
+      const plain = lines.map(line => line.replace(/\r$/u, ''))
+      const sourceRows = [plain[region.start], ...plain.slice(region.start + 2, region.end)].map(line => splitTableRow(line))
+      const expectRows = expect !== null && expect !== undefined && Array.isArray(expect.rows) ? expect.rows : null
+      if (JSON.stringify(sourceRows) !== JSON.stringify(tables[ordinal].rows)
+        || (expectRows !== null && JSON.stringify(sourceRows) !== JSON.stringify(expectRows))) {
+        return fail('这张表和屏幕上的对不上（文档可能刚被改过），不写')
+      }
+      if (row >= sourceRows.length) return fail('格子坐标越界（没有这一行），不写')
+      const lineIndex = row === 0 ? region.start : region.start + 1 + row
+      const raw = plain[lineIndex]
+      const segments = tableRowSegments(raw)
+      if (segments.length !== sourceRows[row].length) return fail('这一行的格子拆不准，不写')
+      const width = sourceRows[0].length
+      if (col >= width || col >= segments.length) return fail('格子坐标越界（没有这一列），不写')
+      const oldCell = sourceRows[row][col]
+      const shown = runsText(parseInlineRuns(oldCell))
+      if (shown !== oldCell) return fail('这一格带行内格式（粗体 / 代码 / 链接等），写回会把格式清掉，所以不写；请在编辑器里改')
+      const quote = expect !== null && expect !== undefined && typeof expect.quote === 'string' ? expect.quote.trim() : ''
+      if (quote !== '' && shown.indexOf(quote) < 0) return fail('这一格的内容和批注时不一样了（找不到引文），不写；先重划再写')
+      if (shown === v) return fail('新值和这一格现在的内容一样')
+      const escaped = v.replace(/\\/gu, '\\\\').replace(/\|/gu, '\\|').replace(/`/gu, '\\`')
+      const segment = segments[col]
+      const content = raw.slice(segment.start, segment.end)
+      const blank = content.trim() === ''
+      const lead = blank ? ' ' : (content.match(/^\s*/u) || [''])[0]
+      const trail = blank ? ' ' : (content.match(/\s*$/u) || [''])[0]
+      const hadCr = lines[lineIndex].endsWith('\r')
+      const nextLine = raw.slice(0, segment.start) + lead + escaped + trail + raw.slice(segment.end) + (hadCr ? '\r' : '')
+      const nextLines = lines.slice()
+      nextLines[lineIndex] = nextLine
+      const nextSource = nextLines.join('\n')
+      /* 改完重新解析：块数、其它块逐个相同；这张表行列不变、只有目标格变成新值。不符就放弃，原文不动。 */
+      const after = parseMarkdownDoc(nextSource)
+      const afterTables = after.filter(block => block.kind === 'table')
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+      let ok = after.length === before.length && afterTables.length === tables.length
+      let seen = -1
+      for (let i = 0; ok && i < before.length; i += 1) {
+        if (before[i].kind === 'table') seen += 1
+        if (before[i].kind === 'table' && seen === ordinal) {
+          const a = before[i].rows
+          const b = after[i].rows
+          if (after[i].kind !== 'table' || !Array.isArray(b) || b.length !== a.length) { ok = false; break }
+          for (let r = 0; ok && r < a.length; r += 1) {
+            if (b[r].length !== a[r].length) { ok = false; break }
+            for (let c = 0; c < a[r].length; c += 1) {
+              const expected = r === row && c === col ? v : a[r][c]
+              if (b[r][c] !== expected) { ok = false; break }
+            }
+          }
+          continue
+        }
+        if (!same(before[i], after[i])) ok = false
+      }
+      if (!ok) return fail('写回后表格结构对不上（列数或别的格变了），已放弃，原文没动')
+      return { ok: true, source: nextSource, line: lineIndex }
+    }
     /** 是不是 |---|---| 这种分隔行（允许 :---: 对齐）。 */
     function isTableDivider(line) {
       const text = String(line).trim()
@@ -7317,7 +7475,8 @@ window.__ModuleLoader__.load({
           const end = tablePointOffset(table, range.endContainer, range.endOffset)
           const text = full.slice(start, end)
           if (end <= start || text.trim() === '' || text.replace(/[\s|]/gu, '') === '') return null
-          return { start, end, text }
+          /* 0.136：整个选区落在同一格里才有 cell（写回某一格要用）；跨格是 null。 */
+          return { start, end, text, cell: tableCellAtOffsets(table, start, end) }
         }
         const before = document.createRange()
         before.selectNodeContents(blockElement)
@@ -7815,6 +7974,41 @@ window.__ModuleLoader__.load({
         }
         /* 连点保护：append 没有「已处理」状态兜底，1.2 秒内只认第一次。 */
         if (Date.now() - writeBackAtRef.current < 1200) return
+        /* 0.136：md 表格写回某一格——只认带 cell 的批注，只写 AI 回复里「新文：」的值，只改那一格的字。
+           任何一步对不上都只提示原因、不 putDoc（原文一个字节不动）。 */
+        if (mode === 'cell') {
+          const cell = target.locator !== null && target.locator !== undefined ? target.locator.cell : undefined
+          if (cell === undefined || cell === null) {
+            commit({ reanchorHint: '跨格批注没有单一目标格，不能写回' })
+            return
+          }
+          const value = typeof target.suggested === 'string' ? target.suggested : ''
+          if (value.trim() === '') {
+            commit({ reanchorHint: '回复里没有「新文：」，没有可写的值' })
+            return
+          }
+          const at = typeof target.blockIndex === 'number' ? target.blockIndex : -1
+          const block = Array.isArray(doc.blocks) ? doc.blocks[at] : undefined
+          if (block === undefined || block.kind !== 'table') {
+            commit({ reanchorHint: '这条批注挂的已经不是表格了，不写' })
+            return
+          }
+          const ordinal = doc.blocks.slice(0, at).filter(one => one !== null && one !== undefined && one.kind === 'table').length
+          const plan = planTableCellWriteBack(doc.source, ordinal, cell.row, cell.col, value, { rows: block.rows, quote: target.quote })
+          if (plan.ok !== true) {
+            commit({ reanchorHint: plan.reason })
+            return
+          }
+          writeBackAtRef.current = Date.now()
+          const nextBlocks = parseMarkdownDoc(plan.source)
+          putDoc({ ...doc, source: plan.source, blocks: nextBlocks, baseCount: nextBlocks.length, editedAt: Date.now(), local: true })
+          if (sessionId !== null && sessionId !== undefined) {
+            putItems(sessionId, itemsOf(sessionId).map(item => (item.id === target.id ? { ...item, status: 'resolved' } : item)))
+          }
+          props.onClose()
+          commit({ reanchorHint: '已写回这一格（' + cellLabel(cell.row, cell.col) + '），这条批注标为已处理' })
+          return
+        }
         const blockIndex = typeof target.blockIndex === 'number' ? target.blockIndex : -1
         const kindOfBlock = Array.isArray(doc.blocks) === true && blockIndex >= 0 && doc.blocks[blockIndex] !== undefined
           ? doc.blocks[blockIndex].kind
@@ -7929,10 +8123,41 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'dsha-thread-send dsha-thread-export', 'data-write': verdict.indexOf('导出改后') === 0 ? '1' : '0' },
             h('span', { className: 'dsha-hint' }, verdict))
         })(),
-        /* 0.135：md 表格块上的批注只用来提问，不写回（planWriteBack 本来就拒绝表格块）——说清楚，不给按钮。 */
+        /* 0.135：md 表格块上的批注不走「追加到段后 / 写回这段」（planWriteBack 拒绝表格块）。
+           0.136：带格坐标（整个选区在同一格里）、且 AI 回复里有「新文：值」的，可以「写回这一格」——只改那一格的字，点两次确认；
+           跨格的、没有新值的，说明为什么不能写。 */
         entry.target === 'doc' && tableEntryOf(entry, props.doc)
-          ? h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
-            h('span', { className: 'dsha-hint' }, '表格里的批注只用来提问，不写回'))
+          ? (() => {
+            const cell = entry.locator !== null && entry.locator !== undefined ? entry.locator.cell : undefined
+            const value = typeof entry.suggested === 'string' ? entry.suggested.trim() : ''
+            if (cell === undefined || cell === null) {
+              return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
+                h('span', { className: 'dsha-hint' }, '跨格的表格批注只用来提问，没有单一目标格，不能写回'))
+            }
+            if (value === '') {
+              return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
+                h('span', { className: 'dsha-hint' }, '表格里的这一格（' + cellLabel(cell.row, cell.col) + '）：AI 回复里有「新文：值」时，可以写回这一格'))
+            }
+            return h('div', { className: 'dsha-thread-send dsha-thread-table-note' },
+              h('span', { className: 'dsha-hint' }, wbConfirm === ''
+                ? '把「' + value + '」写回 ' + cellLabel(cell.row, cell.col) + ' 这一格（只改这一格，别的字一个不动）'
+                : wbConfirm),
+              h('div', { className: 'dsha-spacer' }),
+              h('button', {
+                type: 'button',
+                className: 'dsha-mini',
+                title: '会改掉这一格原来的内容，先点一次确认',
+                onClick: () => {
+                  if (wbConfirm === '') {
+                    setWbConfirm('会改掉 ' + cellLabel(cell.row, cell.col) + ' 原来的内容，再点一次确认')
+                    window.setTimeout(() => setWbConfirm(''), 4000)
+                    return
+                  }
+                  setWbConfirm('')
+                  writeBack(entry, 'cell')
+                },
+              }, '写回这一格'))
+          })()
           : null,
         entry.target === 'doc' && typeof entry.reply === 'string' && entry.reply.trim() !== ''
           && !(entry.locator !== null && entry.locator !== undefined && (entry.locator.kind === 'cell' || entry.locator.kind === 'text'))
@@ -10115,6 +10340,9 @@ window.__ModuleLoader__.load({
             /* 0.115：txt / 代码文件写文件名 + 行号（md 文档这里是 null，什么都不加）。
                0.128.1：取屏幕上这份（shownDocRef），不读全局 state.doc。 */
             ...(fileTargetExtra(shownDocRef.current, located.start, located.end) || {}),
+            /* 0.136：md 表格格内批注带格坐标——按核对后的偏移重算，不直接用选区那一刻的。 */
+            ...(tableOfBlockElement(blockElement) === null ? {} : mdCellLocator(blockIndex, located.start, located.end,
+              tableCellAtOffsets(tableOfBlockElement(blockElement), located.start, located.end))),
             docKey: shownKeyRef.current,
           }
           runtime.targetAt = Date.now()
@@ -10162,6 +10390,8 @@ window.__ModuleLoader__.load({
                 startChar: picked.start,
                 endChar: picked.end,
                 quote: picked.text,
+                /* 0.136：md 表格格内选区的格坐标（跨格 / 非表格为 null）。 */
+                cell: picked.cell !== undefined && picked.cell !== null ? picked.cell : null,
                 x: rect.left,
                 y: rect.top,
                 /* 时间戳：右键把选区点没了时，用它判断这个选区还算不算「刚划的」 */
@@ -10243,6 +10473,7 @@ window.__ModuleLoader__.load({
           endChar: bar.endChar,
           quote: bar.quote,
           ...(fileTargetExtra(shownDocRef.current, bar.startChar, bar.endChar) || {}),
+          ...mdCellLocator(bar.blockIndex, bar.startChar, bar.endChar, bar.cell),
           docKey: shownKeyRef.current,
         }
         runtime.targetAt = Date.now()
@@ -10277,6 +10508,7 @@ window.__ModuleLoader__.load({
           quote: bar.quote,
           note: reaction.emoji + ' ' + reaction.meaning,
           ...(fileTargetExtra(shownDocRef.current, bar.startChar, bar.endChar) || {}),
+          ...mdCellLocator(bar.blockIndex, bar.startChar, bar.endChar, bar.cell),
           docKey: shownKeyRef.current,
         })
         try {
@@ -11896,7 +12128,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
