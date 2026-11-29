@@ -3,6 +3,19 @@
 只记**用户能感知的变化**与**改动原因**。版本号同 `package.json` / `PLUGIN_VERSION` / `docs/FORMAT.md`。
 
 > **升级须知**：`0.106.0`–`0.108.0` 存在文档面板「两份文档来回跳」（`state.doc` 被多个来源/多个面板实例互抢）。已由 `0.107.6`（库兜底不再抢）、`0.108.0`（单实例）、`0.109.0`（只认本会话目录 + 会话守卫）三处修完。挂着旧版的请 `git pull` 后重启。
+## 0.137.2 — 2026-11-30
+
+**修：开了 autoOpenDoc，AI 用插件自己的 doc 工具写出的文档不会自动打开。** 只改 `client.js`，热重载即生效。
+
+- **根因 1（诊断坐实）**：自动打开只认聊天里的 `dsh-doc` 围栏块。doc 工具直接写盘，聊天里没有这种块，`[diag-auto]` 每一拍都是 `found=null stop=no-doc-block`。
+- **根因 2（读日志发现）**：顶栏「文档」按钮从来没报上过当前会话。日志里一直是「取到sid=无」，`[diag-auto]` 里 `docSid=-`。这个槽位是 `scope:'session'`，宿主把 `sessionId` 直接放在 props 上（DSH 自带的定时任务按钮就是这么读的）；我们只看了 `props.scope.sessionId`，那是空的。0.112.2 起依赖 `docSid` 的几处（窗口模式下面板跟随当前会话、回执配对的当前会话、`shouldWriteDoc` 的会话核对）其实一直没生效。
+- 修法：
+  - 按钮先读 `props.sessionId`。**只有正显示着的那个会话头部的按钮才报 `docSid`**（`elementShown`，0.136.5 的教训），每秒复查一次（切回一个早已挂着的会话时 effect 不会重跑）。
+  - ReplyBridge（挂在 `shell.overlay`，全窗口一个，不是按会话的页签实例）每 4 秒对一次**当前显示的会话**的文档清单：第一次只登记；之后出现的新 `.md` → 按 autoOpenDoc 自动打开一次。和聊天那条路共用 `runtime.autoOpen`，每个会话只开一次。窗口已开着就不再开；autoOpenDoc 关着（含本地手动关）连清单都不取；等清单回来时切走了就不开。
+- **要留意**：`docSid` 现在真的会变了。窗口模式（不停靠）下文档面板会跟着当前会话走；`shouldWriteDoc` 会核对文档的会话和当前会话，对不上就不写（只会少写，不会写错地方）。
+- `[diag-auto]` 留着，新增 `button sid=… from=props|scope|none` 和 `disk-watch sid=… new=N verdict=… opened=…` 两种行；按钮探针改为记全部 props 键名。真机验过以后一起删。
+- 断言 887 → **901**：真跑 `autoOpenFromDisk`（假 fetch / state / runtime）和按钮的 `report`，锁基线不弹、新文档开一次、每会话只一次、窗口已开不开、autoDoc 关不开、切走不开、藏着的按钮不报。拿 0.137.1 跑：这一组在第一步就失败。
+
 ## 0.137.1 — 2026-11-30
 
 **只加一次性诊断 `[diag-auto]`，行为不变**（下一版删）。真机报：开了 autoOpenDoc，新会话里 AI 用插件自己的 doc 工具写出文档后，右侧文档栏没有自动打开；日志里那个会话一条相关记录都没有。

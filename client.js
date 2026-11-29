@@ -4702,23 +4702,42 @@ window.__ModuleLoader__.load({
       /* 侧栏「文档」页签是常驻的：它拿到的 scope.sessionId 是**注册那一刻**的会话，
          切会话不会变，于是页签一直显示老会话的文档（2026-11-27 现场：显示 059068b6 的「技能三层机制」）。
          顶栏按钮挂在每个会话头部，切会话必重渲染 —— 让它把当前会话报上来，页签按这个跟随。 */
-      const liveSid = props !== null && props !== undefined && props.scope !== null && props.scope !== undefined
+      /* 0.137.2：会话 id 先看 props.sessionId。这个槽位是 scope:'session'，宿主把 sessionId 直接放在 props 上
+         （DSH 自带的定时任务按钮就是这么读的）；以前只看 props.scope.sessionId，那是空的，于是 docSid 从来没被报上来过
+         （日志里一直是「取到sid=无」，[diag-auto] 里 docSid=-）。 */
+      const propSid = props !== null && props !== undefined && typeof props.sessionId === 'string' ? props.sessionId : ''
+      const scopeSid = props !== null && props !== undefined && props.scope !== null && props.scope !== undefined
         && typeof props.scope.sessionId === 'string'
         ? props.scope.sessionId
         : ''
+      const liveSid = propSid !== '' ? propSid : scopeSid
+      const sidFrom = propSid !== '' ? 'props' : (scopeSid !== '' ? 'scope' : 'none')
+      const buttonRef = React.useRef(null)
       React.useEffect(() => {
-        /* 一次性诊断：顶栏按钮到底拿没拿到会话（拿到哪个槽位）。只记形状，不记内容。 */
+        /* 一次性诊断：顶栏按钮到底拿没拿到会话（拿到哪个槽位）。只记形状，不记内容。0.137.2 起记全部键名。 */
         if (runtime.docProbeOnce !== true) {
           runtime.docProbeOnce = true
           let keys = []
           try { keys = Object.keys(props === null || props === undefined ? {} : props) } catch (error) { keys = ['取不到'] }
           const scope = props !== null && props !== undefined && props.scope !== null && props.scope !== undefined
             ? Object.keys(props.scope).join(',') : '-'
-          logLine('文档探针 [按钮] props键=' + keys.slice(0, 8).join('|') + ' scope键=' + scope + ' 取到sid=' + (liveSid === '' ? '无' : sessionTail(liveSid)))
+          logLine('文档探针 [按钮] props键=' + keys.join('|') + ' scope键=' + scope + ' 取到sid=' + (liveSid === '' ? '无' : sessionTail(liveSid)) + ' 来源=' + sidFrom)
         }
-        if (liveSid === '') return
-        if (state.docSid === liveSid) return
-        commit({ docSid: liveSid })
+        if (liveSid === '') {
+          diagAutoLine(['button', 'sid=-', 'from=none'])
+          return undefined
+        }
+        /* 只有**正显示着**的那个会话头部的按钮才报（0.136.5 的教训：藏着的实例不许动全局状态）。
+           切回一个早已挂着的会话时 effect 不会重跑，所以每秒再看一次自己是不是显示着。 */
+        const report = () => {
+          if (!elementShown(buttonRef.current)) return
+          if (state.docSid === liveSid) return
+          diagAutoLine(['button', 'sid=' + diagAutoSid(liveSid), 'from=' + sidFrom])
+          commit({ docSid: liveSid })
+        }
+        report()
+        const timer = window.setInterval(report, 1000)
+        return () => window.clearInterval(timer)
       }, [liveSid])
       /* 停靠模式下文档在右侧栏里，浮层不渲染 —— 这里把「看得见」按停靠算，
          否则按钮会一直亮提示点、tooltip 还写着「收起」。 */
@@ -4731,6 +4750,7 @@ window.__ModuleLoader__.load({
       const unseen = hasDoc && stamp !== '' && String(store.docSeen === undefined ? '' : store.docSeen) !== stamp
       const attention = unseen && open !== true
       return h('button', {
+        ref: buttonRef,
         type: 'button',
         className: attention ? 'dsha-btn dsha-btn-attn' : 'dsha-btn',
         title: docked ? '把右侧栏的「文档」页签推到前面' : (open ? '收起对话文档' : (hasDoc ? '这轮生成了文档，点开看' : '打开对话文档')),
@@ -6467,7 +6487,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.137.1'
+    const PLUGIN_VERSION = '0.137.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8581,6 +8601,86 @@ window.__ModuleLoader__.load({
       diag(['found=' + diagAutoFound(scan.found), 'opened=' + opened])
     }
 
+    /** 0.137.2 · 磁盘自动打开：多久对一次当前会话的文档清单。 */
+    const DISK_WATCH_MS = 4000
+
+    /**
+     * 0.137.2 · 纯函数：这次清单里有哪些是「开始看着以后才出现」的 .md。
+     * 第一次（baseline 为 null）只登记、不算新——切到一个早就有文档的会话时不该弹。
+     * 返回 { baseline: Set, fresh: [文件名] }。
+     */
+    function diskWatchStep(baseline, items) {
+      const files = []
+      for (const item of Array.isArray(items) ? items : []) {
+        const file = item === null || item === undefined || typeof item.file !== 'string' ? '' : item.file
+        if (file.endsWith('.md')) files.push(file)
+      }
+      if (baseline === null || baseline === undefined) return { baseline: new Set(files), fresh: [] }
+      const fresh = files.filter(file => !baseline.has(file))
+      return { baseline: new Set([...baseline, ...files]), fresh }
+    }
+
+    /**
+     * 0.137.2 · 纯函数：来了新文档以后开不开。
+     * 'autoDoc-off' / 'already-opened' / 'no-new' / 'panel-open'（窗口已开着，记成开过、不再开）/ 'open'。
+     */
+    function diskAutoOpenVerdict(o) {
+      if (o === null || o === undefined || o.autoDoc !== true) return 'autoDoc-off'
+      if (o.alreadyOpened === true) return 'already-opened'
+      if (!(Number(o.fresh) > 0)) return 'no-new'
+      if (o.windowOpen === true) return 'panel-open'
+      return 'open'
+    }
+
+    /**
+     * 0.137.2 · 插件自己的 doc 工具写盘的文档，聊天里没有 dsh-doc 围栏，maybeOpenDocTab 扫不到（[diag-auto] 实测 found=null）。
+     * 这里在 ReplyBridge（全窗口只有一个，不是按会话的页签实例）里，每 4 秒对一次**当前显示的会话**（docSid）的文档清单，
+     * 看着以后才出现的新 .md → 按 autoOpenDoc 自动打开一次，和聊天那条路共用 runtime.autoOpen（每个会话只开一次）。
+     */
+    async function autoOpenFromDisk(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      if (state.autoDoc === false || runtime.autoOpen[sessionId] === true) return
+      const watch = runtime.diskWatch === undefined ? (runtime.diskWatch = {}) : runtime.diskWatch
+      const cur = watch[sessionId] === undefined ? (watch[sessionId] = { baseline: null, at: 0, busy: false }) : watch[sessionId]
+      const now = Date.now()
+      if (cur.busy === true || now - cur.at < DISK_WATCH_MS) return
+      cur.busy = true
+      cur.at = now
+      try {
+        let listed = null
+        try {
+          listed = await fetch('/annotate-doc/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
+        } catch (error) {
+          return
+        }
+        if (listed === null || listed === undefined || listed.ok !== true || Array.isArray(listed.items) !== true) return
+        const step = diskWatchStep(cur.baseline, listed.items)
+        cur.baseline = step.baseline
+        if (step.fresh.length === 0) return
+        /* 等清单回来的这段时间里切走了：这次不开（换回来时 baseline 已经记着这份，不会补弹）。 */
+        if (state.docSid !== sessionId) return
+        const verdict = diskAutoOpenVerdict({
+          autoDoc: state.autoDoc !== false,
+          alreadyOpened: runtime.autoOpen[sessionId] === true,
+          fresh: step.fresh.length,
+          windowOpen: state.dockDocTab !== true && state.docOpen === true,
+        })
+        if (verdict === 'open' || verdict === 'panel-open') runtime.autoOpen[sessionId] = true
+        let opened = '-'
+        if (verdict === 'open') {
+          try {
+            opened = String(openDocTab())
+          } catch (error) {
+            opened = 'throw:' + String(error !== null && error !== undefined && error.name !== undefined ? error.name : error)
+          }
+        }
+        /* [diag-auto]：下一版随诊断删。 */
+        diagAutoLine(['disk-watch', 'sid=' + diagAutoSid(sessionId), 'new=' + String(step.fresh.length), 'verdict=' + verdict, 'opened=' + opened])
+      } finally {
+        cur.busy = false
+      }
+    }
+
     /** 独立的后台回执循环：聊天流真的变了才扫，别每 1.5s 白逛一遍整棵 DOM。 */
     function ReplyBridge() {
       const store = useStore()
@@ -8634,6 +8734,8 @@ window.__ModuleLoader__.load({
             /* [diag-auto]：聊天变了，但 active 是空的 —— maybeOpenDocTab 根本不会被调到。记一行，下一版删。 */
             diagAutoLine(['stop=no-active', 'active=-', 'docSid=' + diagAutoSid(state.docSid), 'autoDoc=' + (state.autoDoc === false ? '0' : '1')])
           }
+          /* 0.137.2：工具写盘的新文档也要能自动打开（只看当前显示的会话 docSid）。 */
+          void autoOpenFromDisk(liveSid)
           /* 回执配对别跟脏标记绑死：聊天流的节点被换掉、或者锚点那一拍刚好没有变化，
              都会让批注「一直蓝着不收绿」。它自己会先判有没有待回复的批注，空跑很便宜。 */
           reconcileAll()
@@ -12331,7 +12433,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diagAutoFound, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diagAutoFound, diskWatchStep, diskAutoOpenVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
