@@ -482,6 +482,37 @@ window.__ModuleLoader__.load({
   display:flex;flex-direction:column;gap:2px;background:var(--dsw-alias-bg-layer-2,#2a2a2e);
   border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));box-shadow:0 12px 28px rgba(0,0,0,.28)}
 .dsha-doc-bar .dsha-tb-menu .dsha-mini{width:100%;justify-content:flex-start}
+/* 「导出 ▾」下拉与「⋯」同一套外形（1c 没截到图，按 ①b 的规则对齐）。 */
+.dsha-doc-bar .dsha-export-menu{display:flex;flex-direction:column;gap:2px;min-width:220px;padding:4px;border-radius:8px;
+  border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));box-shadow:0 12px 28px rgba(0,0,0,.28)}
+.dsha-doc-bar .dsha-export-menu .dsha-mini{width:100%;margin:0;justify-content:flex-start}
+/* ---- 0.126 · UI ①b：「N 份 ▾」下拉（只作用于 .dsha-nav-menu 里面） ----
+   规则：限高、内部滚动，版本号那行贴底；分节标题；行高 30、左右留 4 的内缩圆角行；
+   悬停中性底色，当前那份是淡主题色底；「最新」是小徽章，「N 版 / 不支持预览 / 开关」是右侧灰字。 */
+.dsha-nav-menu{min-width:260px;max-width:360px;max-height:min(70vh,560px);overflow-x:hidden;overflow-y:auto;
+  padding:4px 0 0;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));
+  box-shadow:0 12px 32px rgba(0,0,0,.30);overscroll-behavior:contain}
+.dsha-nav-menu .dsha-nav-label{display:flex;align-items:center;gap:6px;padding:8px 12px 4px;font-size:11.5px;font-weight:500;
+  color:var(--dsw-alias-label-secondary);letter-spacing:.02em;user-select:none}
+.dsha-nav-menu .dsha-nav-label-n{font-weight:400;opacity:.7}
+.dsha-nav-menu .dsha-nav-item{min-height:30px;margin:0 4px;padding:5px 8px;border-radius:6px;gap:8px;font-size:13px;line-height:1.35;
+  color:var(--dsw-alias-label-primary);transition:background .1s ease}
+.dsha-nav-menu .dsha-nav-item:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent)}
+.dsha-nav-menu .dsha-nav-item[data-on="1"]{color:var(--dsw-alias-label-primary);font-weight:500;
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent)}
+.dsha-nav-menu .dsha-nav-item[data-on="1"] .dsha-nav-ico{color:var(--dsw-alias-brand-primary)}
+.dsha-nav-menu .dsha-nav-item>span:not(.dsha-nav-ico):not(.dsha-nav-meta):not(.dsha-nav-badge):not(.dsha-nav-caret){flex:1 1 auto;min-width:0}
+.dsha-nav-menu .dsha-nav-ico{width:16px;opacity:.75}
+.dsha-nav-menu .dsha-nav-meta{flex:none;margin-left:auto;padding-left:8px;font-size:12px;font-weight:400;
+  color:var(--dsw-alias-label-secondary)}
+.dsha-nav-menu .dsha-nav-meta[data-on="1"]{color:var(--dsw-alias-brand-primary)}
+.dsha-nav-menu .dsha-nav-badge{flex:none;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:500;line-height:1.5;
+  color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-nav-menu .dsha-nav-meta+.dsha-nav-badge{margin-left:6px}
+.dsha-nav-menu .dsha-nav-item[data-version="1"]{padding-left:30px;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+.dsha-nav-menu .dsha-nav-sep{margin:6px 12px;opacity:1}
+.dsha-nav-menu .dsha-nav-foot{position:sticky;bottom:0;margin-top:4px;padding:6px 12px;
+  background:var(--dsw-alias-bg-layer-2,#2a2a2e);border-top:1px solid var(--dsw-alias-border-l1)}
 
 .dsha-doc-span[data-status="queued"]{background:rgba(77,107,254,.20);
   box-shadow:inset 0 -2px 0 rgba(77,107,254,.75)}
@@ -5659,7 +5690,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.126.0'
+    const PLUGIN_VERSION = '0.126.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9797,6 +9828,8 @@ window.__ModuleLoader__.load({
             }, '✎ 批注 ' + String(marks.length)),
             navOpen
               ? h('div', { className: 'dsha-nav-menu' },
+                /* 0.126 · UI ①b：分节标题（文档 / 其它文件 / 设置），一眼看出下拉里有几类东西。 */
+                h('div', { key: 'lbl-docs', className: 'dsha-nav-label' }, '本会话文档', h('span', { className: 'dsha-nav-label-n' }, String(groups.length))),
                 groups.map((group) => {
                   const newest = group.versions[0]
                   const latestKey = docs.length === 0 ? '' : docs[0].key
@@ -9829,11 +9862,10 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'dsha-nav-ico' }, typeIconOf(group.title)),
                       h('span', null, group.title),
                       group.versions.length > 1
-                        ? h('span', { style: { flex: 'none', marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)' } },
-                          String(group.versions.length) + ' 版')
+                        ? h('span', { className: 'dsha-nav-meta' }, String(group.versions.length) + ' 版')
                         : null,
                       newest.key === latestKey
-                        ? h('span', { style: { flex: 'none', marginLeft: '6px', color: '#8aa0ff' } }, '最新')
+                        ? h('span', { className: 'dsha-nav-badge' }, '最新')
                         : null),
                     expanded
                       ? group.versions.map((entry, number) => h('div', {
@@ -9853,7 +9885,7 @@ window.__ModuleLoader__.load({
                       },
                         h('span', null, '第 ' + String(group.versions.length - number) + ' 版 · ' + whenText(entry.at)),
                         number === 0
-                          ? h('span', { style: { flex: 'none', color: '#8aa0ff' } }, '最新')
+                          ? h('span', { className: 'dsha-nav-badge' }, '最新')
                           : null))
                       : null)
                 }),
@@ -9861,6 +9893,9 @@ window.__ModuleLoader__.load({
                 extraFiles.length === 0
                   ? null
                   : h('div', { key: 'sep-files', className: 'dsha-nav-sep' }),
+                extraFiles.length === 0
+                  ? null
+                  : h('div', { key: 'lbl-files', className: 'dsha-nav-label' }, '其它文件', h('span', { className: 'dsha-nav-label-n' }, String(extraFiles.length))),
                 extraFiles.map(item => h('div', {
                   key: 'f:' + item.file,
                   className: 'dsha-nav-item',
@@ -9875,9 +9910,10 @@ window.__ModuleLoader__.load({
                   h('span', null, item.file),
                   item.supported
                     ? null
-                    : h('span', { style: { flex: 'none', marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)' } }, '不支持预览'))),
+                    : h('span', { className: 'dsha-nav-meta' }, '不支持预览'))),
                 /* ---- 分割线：上面是文档列表，下面是设置项（0.105 按用户要求分开） ---- */
                 h('div', { key: 'sep-list', className: 'dsha-nav-sep' }),
+                h('div', { key: 'lbl-set', className: 'dsha-nav-label' }, '设置'),
                 h('div', {
                   key: 'auto-doc',
                   className: 'dsha-nav-item',
@@ -9889,7 +9925,7 @@ window.__ModuleLoader__.load({
                   },
                 },
                   h('span', null, '文档出现时自动打开'),
-                  h('span', { style: { marginLeft: 'auto', color: '#8aa0ff' } },
+                  h('span', { className: 'dsha-nav-meta', 'data-on': store.autoDoc === false ? '0' : '1' },
                     store.autoDoc === false ? '关' : '开')),
                 h('div', {
                   key: 'doc-dir',
@@ -9907,7 +9943,7 @@ window.__ModuleLoader__.load({
                   },
                 },
                   h('span', null, '文档目录'),
-                  h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)' } }, '默认 ▸')),
+                  h('span', { className: 'dsha-nav-meta' }, '默认 ▸')),
                 h('div', {
                   key: 'open-editor',
                   className: 'dsha-nav-item',
