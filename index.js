@@ -294,10 +294,25 @@ const MAX_DOC_BYTES = 8 * 1024 * 1024
 /** 每个会话文件夹里的元数据文件名（记录完整会话 id、标题、标题→文件名映射）。 */
 const META_NAME = '_session.json'
 
+/** 读一个配置值：宿主交过来的可能是原值，也可能是 volatile 引用（带 get() 的对象）。两种都认。 */
+function live(value, fallback) {
+  let current = value
+  if (current !== null && typeof current === 'object' && typeof current.get === 'function') {
+    try {
+      current = current.get()
+    } catch (error) {
+      current = undefined
+    }
+  }
+  return current === undefined || current === null ? fallback : current
+}
+
 /** 文档根目录：配置优先，否则 ${DSH_HOME}/annotate-docs。 */
 function docsRoot(config) {
   const safe = config === null || config === undefined || typeof config !== 'object' ? {} : config
-  const custom = typeof safe.docDir === 'string' ? safe.docDir.trim() : ''
+  /* 0.138 · A14：docDir 是 volatile 字段，宿主给的是引用对象。以前用 typeof === 'string' 判，永远判不中，设置页填了也不生效。 */
+  const rawDir = live(safe.docDir, '')
+  const custom = typeof rawDir === 'string' ? rawDir.trim() : ''
   if (custom !== '') return custom
   const home = typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== ''
     ? process.env.DSH_HOME
@@ -2081,7 +2096,8 @@ async function snapshotDocs(root, sessionId) {
     return
   }
   if (names.length === 0) return
-  const day = new Date().toISOString().slice(0, 10).replace(/-/gu, '')
+  /* 0.138 · B12：按本地日期翻页（以前是 UTC 日期，东八区要到早上 8 点才算新的一天）。 */
+  const day = backupStamp(new Date()).slice(0, 8)
   const backupRoot = path.join(root, '_backup')
   const target = path.join(backupRoot, tail + '-' + day)
   try {

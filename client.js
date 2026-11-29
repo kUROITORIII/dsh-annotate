@@ -1531,49 +1531,8 @@ window.__ModuleLoader__.load({
             base.ui = { x: ui.x, y: ui.y, w: ui.w, h: ui.h }
           }
         }
-        /* ⚠ 2026-11-27：启动时**不再**恢复「当前文档」。
-           以前这里把上次的 doc 原样塞回 state.doc，且不校验它属于哪个会话 ——
-           于是别的会话的文档会在重启后继续显示（0.110.1~0.110.5 都没堵住这条路）。
-           现在留空：面板每 300ms 按「磁盘 → 对话块 → 文档库」重新取本会话的文档。
-           旧字段仍保留在 localStorage 里不删，需要时可以临时把 false 改成 true 回看。 */
-        if (false && parsed.doc !== null && typeof parsed.doc === 'object' && Array.isArray(parsed.doc.blocks)) {
-          const rebuilt = parsed.doc.blocks
-            .filter(block => (
-              block !== null && typeof block === 'object'
-              && typeof block.text === 'string' && typeof block.kind === 'string'
-            ))
-            .map((block) => {
-              if (Array.isArray(block.runs) && block.runs.length > 0) return block
-              /* 表格/图卡/水平线是「结构化块」：它们的字段（rows、task、num…）不能靠 text 重建，
-                 一律原样保留，否则加载后一渲染就崩（0.72 就栽在这）。 */
-              if (block.kind === 'table' || block.kind === 'svg' || block.kind === 'hr') return block
-              /* 旧数据只有 text：重新切一次 runs，把 **粗体** 这类标记解析回来。 */
-              return { ...makeBlock(block.kind, block.text), ...block }
-            })
-          base.doc = {
-            id: 'main',
-            sid: typeof parsed.doc.sid === 'string' ? parsed.doc.sid : undefined,
-            key: typeof parsed.doc.key === 'string' ? parsed.doc.key : undefined,
-            blocks: rebuilt,
-            source: typeof parsed.doc.source === 'string' ? parsed.doc.source : '',
-            editedAt: typeof parsed.doc.editedAt === 'number' ? parsed.doc.editedAt : 0,
-            local: parsed.doc.local === true,
-            /* 身份也要恢复：以前只存 key，重启后 title/fileName 丢成 undefined，
-               于是「同一份文件」的判断永远不成立，外部改动进不来（0.89 修）。 */
-            title: typeof parsed.doc.title === 'string' ? parsed.doc.title : undefined,
-            fileName: typeof parsed.doc.fileName === 'string' ? parsed.doc.fileName : undefined,
-            fileMtime: typeof parsed.doc.fileMtime === 'number' ? parsed.doc.fileMtime : 0,
-            /* 续写模型：前 baseCount 段是整篇正文（改它要整篇重发），后面的段都是 `dsh-doc+` 追加进来的。 */
-            baseCount: typeof parsed.doc.baseCount === 'number'
-              ? parsed.doc.baseCount
-              : rebuilt.length,
-            appends: Array.isArray(parsed.doc.appends)
-              ? parsed.doc.appends
-                .filter(part => part !== null && typeof part === 'object' && typeof part.src === 'string')
-                .map(part => ({ src: part.src }))
-              : [],
-          }
-        }
+        /* 启动时不恢复「当前文档」（2026-11-27 起）：以前把上次的 doc 原样塞回来、不核对它属于哪个会话，
+           别的会话的文档会在重启后继续显示。面板自己按「磁盘 → 对话块 → 文档库」重新取。0.138 把那段早就不执行的恢复代码删了。 */
         const sessions = parsed.sessions
         if (sessions === null || typeof sessions !== 'object') return base
         const next = {}
@@ -2120,7 +2079,6 @@ window.__ModuleLoader__.load({
          以前从聊天采纳来的、从文件读来的内容也会写回去：模型用 doc_replace 改了文件，
          客户端下一拍把内存里的旧文写回，外部改动就被顶掉
          （2026-11-26：文件被改回「## 1. 一句话」，就是这条）。 */
-      const title = typeof doc.title === 'string' ? doc.title : ''
       let hash = 2166136261
       for (let index = 0; index < text.length; index += 1) {
         hash ^= text.charCodeAt(index)
@@ -2134,6 +2092,14 @@ window.__ModuleLoader__.load({
         docFileTimer = undefined
         void writeDocFile(doc, sig, 0)
       }, 600)
+    }
+
+    /** 0.138 · A12：「删本会话」那次 tidy 请求的结果 → 给用户的一句话（纯函数）。 */
+    function tidyVerdict(data) {
+      if (data === null || data === undefined) return { ok: false, text: '没挪成：连不上宿主，文件和列表都没动' }
+      if (data.ok !== true) return { ok: false, text: '没挪成：' + String(data.reason === undefined || data.reason === '' ? '未知原因' : data.reason) + '，文件和列表都没动' }
+      if (data.moved === true) return { ok: true, text: '已把本会话的文档文件挪进回收目录：' + String(data.trash === undefined ? '_trash' : data.trash) }
+      return { ok: true, text: '本会话在磁盘上没有文档文件夹（或挪不动），只清空了列表' }
     }
 
     /** 0.138 · A3：这份文档对应的磁盘文件，客户端最后一次确知的 mtime（读进面板时的，或自己上一次写成功后宿主回的），取较新的；都没有回 0。 */
@@ -3679,13 +3645,6 @@ window.__ModuleLoader__.load({
          （2026-11-27，Claude 审计指出 shouldWriteDoc 用排除法默认 true）。 */
       if (doc.origin === 'chat') return true
       return false
-      /* 下面这段保留成注释，说明旧的排除法为什么错：
-         fileKnown === true → false；file: 键 → false；其余 → true（默认放行）。 */
-      /* 键是 file:<尾巴>/<名> 就说明这份是从某个会话目录的文件读出来的，一律不回写。
-         以前只看 fileName，而「从文档库采纳」的这条路径不带 fileName，
-         于是每次启动都把自己再写一遍，在目录里反复长副本（2026-11-27）。 */
-      if (typeof doc.key === 'string' && doc.key.indexOf('file:') === 0) return false
-      return true
     }
     function shouldReloadFile(file, current, docEditing) {
       if (file === null || file === undefined || file.ok !== true) return false
@@ -8567,6 +8526,8 @@ window.__ModuleLoader__.load({
         }
         /* 停靠模式但页签不可用（没装/注册失败）：临时当「拖出来」处理，窗口照常出现，
            不让用户看到"点了没反应"。 */
+        /* 0.138 · A11：记下「页签这条路不通」，窗口宿主据此把窗口渲染出来。页签重新注册成功时会清掉。 */
+        runtime.dockBroken = true
         commit({ docOpen: true })
         return true
       }
@@ -8719,11 +8680,24 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /** 文档面板多久没「露面」就算没在显示（面板可见时每 100ms 记一次时间）。 */
+    const PANEL_SEEN_MS = 2500
+
+    /**
+     * 0.138 · B16：这一拍要不要把聊天里的围栏藏起来（纯函数）。
+     * 开关开着、**而且文档面板这会儿正显示着**才藏。以前只看开关：停靠模式下页签没开、自动打开又关着时，
+     * 围栏被藏了、面板也没有、顶栏提示点在停靠模式下又不亮——文档哪儿都看不见。
+     */
+    function shouldHideFences(setting, panelShownAt, now) {
+      if (setting !== true) return false
+      return typeof panelShownAt === 'number' && Number(now) - panelShownAt < PANEL_SEEN_MS
+    }
+
     function markDocLinks() {
       try {
         const flow = document.querySelector('[data-chat-flow]')
         if (flow === null) return
-        syncDocFences(flow, state.hideDocBlocks !== false)
+        syncDocFences(flow, shouldHideFences(state.hideDocBlocks !== false, runtime.panelShownAt, Date.now()))
       } catch (error) {
         /* 隐藏失败不影响任何功能 */
       }
@@ -8859,8 +8833,6 @@ window.__ModuleLoader__.load({
         const hasActive = typeof sessionId === 'string' && sessionId !== ''
         const tick = () => {
           ensureChatWatch()
-          /* 这两处保持 0.124 的行为：只认 active（active 为空时以前整段不跑，现在也不跑）。 */
-          if (hasActive) runtime.lastSid = sessionId
           /* 折叠不依赖脏标记：React 重渲染会把属性冲掉，干脆每拍都补一次。 */
           try {
             foldDocBlocks()
@@ -8889,22 +8861,11 @@ window.__ModuleLoader__.load({
         }
         tick()
         const timer = window.setInterval(tick, 1500)
-        /* 折叠条本身可点：点它打开右侧文档页签（只装一次，用捕获阶段）。 */
-        const onClick = (event) => {
-          const target = event.target
-          if (!(target instanceof Element)) return
-          if (target.closest('pre[data-dsha-fold="1"]') === null) return
-          event.preventDefault()
-          /* 折叠条点开 = 打开插件自己的文档面板（不碰第三方侧栏）。 */
-          commit({ docOpen: true })
-        }
-        document.addEventListener('click', onClick, true)
         /* 兜底：万一 MutationObserver 挂了，也每 8s 强制扫一次。 */
         const heartbeat = window.setInterval(markDirty, 8000)
         return () => {
           window.clearInterval(timer)
           window.clearInterval(heartbeat)
-          document.removeEventListener('click', onClick, true)
           offChat()
           for (const timer of burst) window.clearTimeout(timer)
         }
@@ -9061,11 +9022,21 @@ window.__ModuleLoader__.load({
      * 停靠模式（dockDocTab）开着时窗口不再渲染 —— 文档在右侧栏里看；
      * 但用户点「⇱ 窗口」把它拖出来后（docDetached），窗口又回来。
      */
+    /**
+     * 0.138 · A11：右侧栏那个「文档」页签现在真的能用吗（纯函数）。
+     * 要停靠（want）、页签注册成功（dockOn === true）、而且打开它没出过错（broken !== true）才算。
+     */
+    function dockTabWorking(want, dockOn, broken) {
+      return want === true && dockOn === true && broken !== true
+    }
+
     function DocOverlayHost() {
       const store = useStore()
       /* 停靠开着就绝不渲染窗口：曾经允许「拖出来」时两个实例并存，结果两个 DocPanel 抢同一份
          state.doc，面板每 300ms 在两份文档之间跳（2026-11-27 日志 984 行实锤）。 */
-      if (store.dockDocTab === true) return null
+      /* 0.138 · A11：只有页签**真的能用**时才不渲染窗口。以前只看开关——better-sidebar 没装 / 没起来 / openTab 抛错时，
+         openDocTab 回落去开窗口，而这里又不渲染窗口，于是点「文档」、/doctab、自动打开全都没反应。 */
+      if (dockTabWorking(store.dockDocTab === true, runtime.dockOn, runtime.dockBroken)) return null
       return h(DocBoundary, null, h(DocPanel, { wide: true }))
     }
 
@@ -10604,6 +10575,8 @@ window.__ModuleLoader__.load({
           const verdict = panelBeat(elementShown(bodyRef.current), wasShown)
           wasShown = verdict !== 'hidden'
           if (verdict === 'hidden') return
+          /* 0.138 · B16：记下「面板这会儿显示着」，藏不藏聊天里的围栏看它。 */
+          runtime.panelShownAt = Date.now()
           perf.cur.beat += 1
           perf.cur.sid = sessionId
           ensureChatWatch()
@@ -11794,14 +11767,14 @@ window.__ModuleLoader__.load({
                   key: 'tidy-row',
                   className: 'dsha-nav-item',
                   style: { cursor: 'default' },
-                  title: '三种整理：只清显示（不动磁盘）/ 删本会话文件 / 删已删会话的文件',
+                  title: '整理：只清显示（不动磁盘，几秒后会重新读回来）/ 把本会话的文档文件挪进回收目录 / 查哪些会话已经不在了',
                 },
                   h('span', null, '整理'),
                   h('div', { className: 'dsha-nav-chips' },
                     h('button', {
                       type: 'button',
                       className: 'dsha-mini',
-                      title: '只清空本会话的文档显示（磁盘文件留着，之后能读回来）',
+                      title: '只清空本会话的文档列表（磁盘文件留着，几秒后会从磁盘重新读回来）',
                       onClick: (event) => {
                         event.stopPropagation()
                         /* 清空本会话自己的桶；别的会话的桶不受影响。 */
@@ -11821,17 +11794,36 @@ window.__ModuleLoader__.load({
                         event.stopPropagation()
                         const sure = window.confirm('把本会话的文档文件挪进回收目录？\n\n会清空右侧面板列表，文件可在 annotate-docs\\_trash 里找回。')
                         if (sure !== true) return
-                        /* 0.121.1：只清面板显示，**不动磁盘文件**（有 confirm 也先别删，等宿主升级）。 */
-                        /* 清空本会话自己的桶；别的会话的桶不受影响。 */
-                        docFileTried.delete(sessionId)
-                        libCommit(sessionId, {}, { doc: null, ...viewPatch(sessionId, null) }, true)
                         setNavOpen(false)
+                        /* 0.138 · A12：真的去挪（宿主的 tidy：整个会话文件夹改名进 _trash，只挪不删，要带确认串）。
+                           0.121.1 起这里只清本地列表、文件原地不动，提示却说挪进了回收目录；而且 4 秒后磁盘同步又把它们全读回来。 */
+                        void (async () => {
+                          let data = null
+                          try {
+                            data = await fetch('/annotate-doc/tidy', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ sid: sessionId, confirm: 'MOVE-TO-TRASH' }),
+                            }).then(response => response.json())
+                          } catch (error) {
+                            data = null
+                          }
+                          const verdict = tidyVerdict(data)
+                          if (verdict.ok !== true) {
+                            window.alert(verdict.text)
+                            return
+                          }
+                          /* 文件挪走了才清本地的：清空本会话自己的桶；别的会话的桶不受影响。 */
+                          docFileTried.delete(sessionId)
+                          delete runtime.docBySid[sessionId]
+                          libCommit(sessionId, {}, { doc: docBelongsTo(state.doc, sessionId) ? null : state.doc, ...viewPatch(sessionId, null), reanchorHint: verdict.text }, true)
+                        })()
                       },
                     }, '删本会话'),
                     h('button', {
                       type: 'button',
                       className: 'dsha-mini',
-                      title: '扫一遍文档目录：DSH 里已经不存在的会话，把它们整个文件夹删掉（不可恢复）',
+                      title: '查一下文档目录里有哪些会话在 DSH 里已经找不到了（只列出来，不删、不挪）',
                       onClick: (event) => {
                         event.stopPropagation()
                         void (async () => {
@@ -11849,7 +11841,7 @@ window.__ModuleLoader__.load({
                         })()
                         setNavOpen(false)
                       },
-                    }, '删已删会话'))),
+                    }, '查已删会话'))),
                 h('div', { className: 'dsha-nav-foot' },
                   'v' + PLUGIN_VERSION + ' · ' + String(blocks.length) + ' 段 · 字号 ' + String(fontSize)
                   + (debugTraceOn() !== true || docSwitchCount === 0 ? '' : ' · 切 ' + String(docSwitchCount))))
@@ -12626,7 +12618,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, docForSession, runtimeOfDocs: () => runtime, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
@@ -12868,6 +12860,7 @@ window.__ModuleLoader__.load({
               }
             }
             runtime.dockOn = want
+            runtime.dockBroken = false
             /* 页签刚挂上/摘下：让文档面板下一拍就扫（7.3）。 */
             markScanDirty('dock')
           }
