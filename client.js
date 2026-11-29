@@ -149,13 +149,13 @@ window.__ModuleLoader__.load({
    先给显式颜色再叠 color-mix：浮层这一层可能取不到主题变量，取不到就退回显式蓝/绿。 */
 .dsha-marks{position:fixed;inset:0;pointer-events:none;z-index:45}
 .dsha-mark{position:fixed;pointer-events:none;border-radius:3px;
-  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 46%,transparent);
-  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 95%,transparent);
+  background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 46%,transparent);
+  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 95%,transparent);
   transition:background .25s ease,opacity .25s ease}
 /* 蓝色：还没回复 / 回复中；绿色：已经回复完成 */
-.dsha-mark[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 32%,transparent)}
+.dsha-mark[data-status="queued"]{background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 32%,transparent)}
 .dsha-mark[data-status="sent"]{animation:dsha-breathe 1.7s ease-in-out infinite}
-.dsha-mark[data-status="sent-idle"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 36%,transparent)}
+.dsha-mark[data-status="sent-idle"]{background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 36%,transparent)}
 .dsha-mark[data-status="answered"]{
   background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3cbe78) 42%,transparent);
   box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsw-alias-state-success-primary,#3cbe78) 95%,transparent)}
@@ -164,11 +164,11 @@ window.__ModuleLoader__.load({
 .dsha-reply{font-size:11.5px;line-height:1.55;border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-success-primary,#3cbe78) 90%,transparent);
   padding-left:8px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;word-break:break-word}
 /* 预览兜底用的 ::highlight 也跟随同一套语义色 */
-::highlight(dsha-q){background-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent);
+::highlight(dsha-q){background-color:color-mix(in srgb,var(--dsha-status-blue) 14%,transparent);
   text-decoration:underline}
-::highlight(dsha-a){background-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 32%,transparent)}
-::highlight(dsha-b){background-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
-::highlight(dsha-idle){background-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 15%,transparent)}
+::highlight(dsha-a){background-color:color-mix(in srgb,var(--dsha-status-blue) 32%,transparent)}
+::highlight(dsha-b){background-color:color-mix(in srgb,var(--dsha-status-blue) 12%,transparent)}
+::highlight(dsha-idle){background-color:color-mix(in srgb,var(--dsha-status-blue) 15%,transparent)}
 ::highlight(dsha-ans){background-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 18%,transparent)}
 @keyframes dsha-breathe{
   0%,100%{opacity:.42}
@@ -333,7 +333,7 @@ window.__ModuleLoader__.load({
   -webkit-box-orient:vertical;overflow:hidden}
 .dsha-dot{width:6px;height:6px;border-radius:3px;flex:none;display:inline-block}
 .dsha-dot[data-status="queued"]{background:rgba(140,140,150,.8)}
-.dsha-dot[data-status="sent"]{background:var(--dsw-alias-brand-primary,#4d6bfe)}
+.dsha-dot[data-status="sent"]{background:var(--dsha-status-blue,#4d6bfe)}
 .dsha-dot[data-status="answered"]{background:var(--dsw-alias-state-success-primary,#3cbe78)}
 .dsha-dot[data-status="failed"]{background:var(--dsw-alias-state-error-primary)}
 .dsha-mark[data-status="failed"]{background:rgba(255,92,92,.42)}
@@ -361,7 +361,7 @@ window.__ModuleLoader__.load({
   color:#fff;font-weight:600;user-select:none;transition:transform .12s ease}
 .dsha-block-mark:hover{transform:scale(1.15)}
 .dsha-block-mark[data-status="queued"]{background:rgba(140,140,150,.6)}
-.dsha-block-mark[data-status="sent"]{background:var(--dsw-alias-brand-primary,#4d6bfe);animation:dsha-breathe 1.7s ease-in-out infinite}
+.dsha-block-mark[data-status="sent"]{background:var(--dsha-status-blue,#4d6bfe);animation:dsha-breathe 1.7s ease-in-out infinite}
 .dsha-block-mark[data-status="answered"]{background:var(--dsw-alias-state-success-primary,#3cbe78)}
 .dsha-block-mark[data-lost="1"]{background:#ff8c32}
 .dsha-block-mark[data-lost="1"]:hover{background:#ffa14f}
@@ -402,12 +402,12 @@ window.__ModuleLoader__.load({
   background:var(--dsw-alias-bg-layer-2,#2a2a2e)}
 .dsha-tv thead .dsha-tv-rn{z-index:2}
 .dsha-tv td[data-on="1"],.dsha-tv th[data-on="1"]{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
-.dsha-tv td[data-status="queued"],.dsha-tv tbody tr:hover>td[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
-.dsha-tv td[data-status="sent"],.dsha-tv tbody tr:hover>td[data-status="sent"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,transparent)}
+.dsha-tv td[data-status="queued"],.dsha-tv tbody tr:hover>td[data-status="queued"]{background:color-mix(in srgb,var(--dsha-status-blue) 12%,transparent)}
+.dsha-tv td[data-status="sent"],.dsha-tv tbody tr:hover>td[data-status="sent"]{background:color-mix(in srgb,var(--dsha-status-blue) 20%,transparent)}
 .dsha-tv td[data-status="answered"],.dsha-tv tbody tr:hover>td[data-status="answered"]{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 16%,transparent)}
 .dsha-tv-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;margin-left:6px;padding:0 4px;
   border-radius:4px;font-size:10.5px;font-weight:500;line-height:1;vertical-align:1px;cursor:pointer;
-  color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}
+  color:var(--dsha-status-blue);background:color-mix(in srgb,var(--dsha-status-blue) 18%,transparent)}
 .dsha-tv-badge[data-status="answered"]{color:var(--dsw-alias-state-success-primary,#3fb950);
   background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 20%,transparent)}
 .dsha-tv-ftext{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dsw-alias-label-secondary);opacity:.8}
@@ -541,15 +541,15 @@ window.__ModuleLoader__.load({
 .dsha-nav-menu .dsha-nav-foot{position:sticky;bottom:0;margin-top:4px;padding:6px 12px;
   background:var(--dsw-alias-bg-layer-2,#2a2a2e);border-top:1px solid var(--dsw-alias-border-l1)}
 
-.dsha-doc-span[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 20%,transparent);
-  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 75%,transparent)}
-.dsha-doc-span[data-status="sent"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 30%,transparent);
+.dsha-doc-span[data-status="queued"]{background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 20%,transparent);
+  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 75%,transparent)}
+.dsha-doc-span[data-status="sent"]{background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 30%,transparent);
   animation:dsha-breathe 1.7s ease-in-out infinite}
 .dsha-doc-span[data-status="answered"]{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3cbe78) 28%,transparent);
   box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsw-alias-state-success-primary,#3cbe78) 80%,transparent)}
 /* 右键那一刻的选区：把浏览器的选区高亮接过来，浮层抢焦点后也不会“看起来没选中” */
-.dsha-doc-span[data-status="pending"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 26%,transparent);
-  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 75%,transparent)}
+.dsha-doc-span[data-status="pending"]{background:color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 26%,transparent);
+  box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--dsha-status-blue,#4d6bfe) 75%,transparent)}
 /* 原文被改过、位置是「认回来的」：橙色底，和卡片上的橙红边框一致。
    以后写在这几条之后，覆盖上面的蓝/绿。 */
 .dsha-doc-span[data-shifted="1"]{background:rgba(255,170,90,.30);
@@ -717,7 +717,7 @@ window.__ModuleLoader__.load({
    引文是一条中性灰竖线（不再一会儿橙一会儿蓝）；状态色只用四个：待发送 中性、已发送 主题色、已回复 成功色、没发出去 错误色；
    颜色全走 --dsw-alias-*，不写死。 */
 .dsha-dot[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-label-secondary) 70%,transparent)}
-.dsha-dot[data-status="sent"]{background:var(--dsw-alias-brand-primary)}
+.dsha-dot[data-status="sent"]{background:var(--dsha-status-blue)}
 .dsha-dot[data-status="answered"]{background:var(--dsw-alias-state-success-primary,#3fb950)}
 .dsha-dot[data-status="resolved"]{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 55%,transparent)}
 .dsha-dot[data-status="failed"]{background:var(--dsw-alias-state-error-primary)}
@@ -859,7 +859,10 @@ window.__ModuleLoader__.load({
    --dsha-code-*：本插件正文里的行内代码、和 better-sidebar 预览的覆盖样式共用这一组，两边同一个中性灰；
    深浅主题都由 --dsw-alias-label-primary 混出来，不写死色值。 */
 :root{--dsha-code-bg:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);
-  --dsha-code-fg:var(--dsw-alias-label-primary);--dsha-code-radius:4px}
+  --dsha-code-fg:var(--dsw-alias-label-primary);--dsha-code-radius:4px;
+  /* 0.131.2：表示「批注状态」的蓝（高亮 / 已发送）。DSH 的 brand-primary 是中性黑白（界面外壳用它没问题），
+     状态色要真的是蓝：用 DSH 的 state-business-primary（= deepseek-500 / 400，深浅主题各一档），取不到退回旧蓝。 */
+  --dsha-status-blue:var(--dsw-alias-state-business-primary,#4d6bfe)}
 /* 有序列表 / 任务项自己用 ::before 画「1.」「☐」，再留默认的圆点就成了「• 1.」——去掉默认圆点。 */
 .dsha-doc-li[data-num],.dsha-doc-li[data-task]{list-style:none}
 `
@@ -6099,7 +6102,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.131.1'
+    const PLUGIN_VERSION = '0.131.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
