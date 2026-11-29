@@ -39,6 +39,10 @@ export const Config = z.object({
   reactions: z.string().default('👍=对，就这么做\n❌=不对，换个做法')
     .description('划句后浮出的表情：一行一个「表情=含义」，点一下就把含义连同选中的句子发出去')
     .volatile(),
+  /* 0.137：点表情的默认动作。Ctrl / ⌘ + 点击永远是 insert，不看这里。 */
+  reactionAction: z.union([z.const('send'), z.const('insert')]).default('send')
+    .description('点划句工具条上的表情：send＝直接发送（记成批注）；insert＝只放进聊天输入框，不发送、不记批注。Ctrl / ⌘ + 点击永远是放进输入框')
+    .volatile(),
   /* 0.132：0.131 起客户端本地已有这个开关（「N 份 ▾ → 设置」），这里补成正式配置。
      规则：这里显式设过就以这里为准；这里没设过才用本地那个；这里显式关掉时本地不能盖回来。 */
   codeGrayBg: z.boolean().default(true)
@@ -428,7 +432,8 @@ async function saveDoc(root, sessionId, title, text, fileName, tailHint) {
   return { dir, file: file + '.md', title: wanted, full: path.join(dir, file + '.md'), bakError: written.bakError }
 }
 
-/** 旧版平铺文件（`<会话尾8位>-<哈希>.md`）搬进新结构；只在读的时候顺手做一次。 */
+/** 旧版平铺文件（`<会话尾8位>-<哈希>.md`）搬进新结构；只在读的时候顺手做一次。
+ *  0.137：搬完以后原件挪进 `<根>/_trash/<原名>`（重名加 -2、-3…，见 moveToTrash），不再 unlink。 */
 async function migrateLegacy(root, sessionId) {
   const tail = sessionTailOf(sessionId)
   let names = []
@@ -445,7 +450,7 @@ async function migrateLegacy(root, sessionId) {
     try {
       const text = await fs.readFile(full, 'utf8')
       await saveDoc(root, sessionId, titleFromText(text) || '未命名文档', text)
-      await fs.unlink(full)
+      await moveToTrash(root, full, name)
       moved += 1
     } catch (error) { /* 单份失败不影响其它 */ }
   }

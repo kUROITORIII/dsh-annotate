@@ -1124,7 +1124,7 @@ window.__ModuleLoader__.load({
     const TARGET_TTL = 60000
 
     function emptyState() {
-      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, onlyDoc: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true, idecGrayLocal: false }
+      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, onlyDoc: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', reactionAction: 'send', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true, idecGrayLocal: false }
     }
 
     /** 聊天引文可以压空白；文件引文必须逐字保留换行，否则模型定位不到原文。 */
@@ -3288,7 +3288,7 @@ window.__ModuleLoader__.load({
       for (const block of list) {
         const text = block === null || block === undefined ? '' : block.text
         /* 0.135：表格块先按「格之间 ` | `、行之间换行」的纯文本找（跨格、跨行、带行内格式的格子都认得出），
-           再退回原文（md 源码）找，两边任一命中都算还在。 */
+           再退回这个块的 text 找（解析后的块文本，不是 md 源码；0.135 的口径更正），两边任一命中都算还在。 */
         if (block !== null && block !== undefined && block.kind === 'table') {
           const plain = tablePlainText(block)
           if (plain !== '' && (plain.indexOf(needle) >= 0 || fuzzyQuoteInBlock(plain, needle) !== null)) return true
@@ -4824,8 +4824,20 @@ window.__ModuleLoader__.load({
       if (spot === null || list.length === 0) return null
 
       const sessionId = store.active
-      const send = (reaction) => {
+      const send = (reaction, how) => {
         if (sessionId === null || sessionId === undefined || sessionId === '') return
+        /* 0.137：聊天里的表情条也认 insert（0.136.6 只接了文档里那条，这条的提示写着 Ctrl+点击放进输入框、实际却照样发送）。
+           insert：只放进输入框，不建批注、不发送；下面的发送路径一个字没改。 */
+        if (how === 'insert') {
+          const ok = insertReactionLine(reaction, spot.quote)
+          setSpot(null)
+          try {
+            const selection = window.getSelection()
+            if (selection !== null) selection.removeAllRanges()
+          } catch (error) { /* 清不掉选区不影响 */ }
+          if (ok !== true) commit({ reanchorHint: '没能放进输入框（输入框不可用），这次什么都没做' })
+          return
+        }
         const added = addAnnotation(sessionId, {
           target: 'chat',
           quote: spot.quote,
@@ -4908,8 +4920,8 @@ window.__ModuleLoader__.load({
           key: reaction.emoji,
           type: 'button',
           className: 'dsha-emoji-btn',
-          title: reaction.meaning + ' · 点击=直接发送；Ctrl+点击=放进输入框（不发送）',
-          onClick: event => props.onPick(reaction, event !== undefined && event !== null && (event.ctrlKey === true || event.metaKey === true) ? 'insert' : 'send'),
+          title: reactionTitleOf(reaction.meaning, state.reactionAction),
+          onClick: event => props.onPick(reaction, reactionHowOf(state.reactionAction, event)),
         }, reaction.emoji)),
         adding
           ? null
@@ -6451,7 +6463,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.8'
+    const PLUGIN_VERSION = '0.137.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7088,6 +7100,21 @@ window.__ModuleLoader__.load({
         if (r < rows.length - 1) cursor += TABLE_ROW_SEP.length
       }
       return null
+    }
+
+    /**
+     * 0.137 · 点一下表情到底做什么：Ctrl / ⌘ + 点击永远是 insert；普通点击听配置 reactionAction（只认 'insert'，其余都是 send）。
+     */
+    function reactionHowOf(action, event) {
+      if (event !== undefined && event !== null && (event.ctrlKey === true || event.metaKey === true)) return 'insert'
+      return action === 'insert' ? 'insert' : 'send'
+    }
+
+    /** 0.137 · 表情按钮的提示：跟着配置写清「点击」和「Ctrl+点击」各做什么。 */
+    function reactionTitleOf(meaning, action) {
+      return action === 'insert'
+        ? meaning + ' · 点击=放进输入框（不发送）；Ctrl+点击也一样'
+        : meaning + ' · 点击=直接发送；Ctrl+点击=放进输入框（不发送）'
     }
 
     /** 0.136.6 · Ctrl+点击表情时放进输入框的那一行：「引文」 → 表情 含义（引文按发送行同一套 renderQuote 压成一行）。 */
@@ -8369,6 +8396,11 @@ window.__ModuleLoader__.load({
       /* 表情条对照表：宿主里存的是原文，本地只存同一份字符串，改完立刻生效。 */
       if (typeof value.reactions === 'string' && value.reactions !== state.reactions) {
         patch.reactions = value.reactions
+      }
+      /* 0.137：点表情的默认动作只由配置决定（没配、配了别的值都当 send）。 */
+      {
+        const action = value.reactionAction === 'insert' ? 'insert' : 'send'
+        if (action !== (state.reactionAction === 'insert' ? 'insert' : 'send')) patch.reactionAction = action
       }
       /* 右键唤出范围只由配置决定（没配就是宽模式）。 */
       if (typeof value.wideRightClick === 'boolean' && value.wideRightClick !== state.wideRightClick) {
@@ -11958,6 +11990,9 @@ window.__ModuleLoader__.load({
           keepReplyWindow: String(window === null ? 4 : window),
           docDir: typeof value.docDir === 'string' ? value.docDir : '',
           reactions: typeof value.reactions === 'string' ? value.reactions : '',
+          /* 0.137：宿主没重载时 Config 里没有这个字段——那时不显示、也不写（写一个宿主不认识的键可能被整张表拒掉）。 */
+          reactionAction: value.reactionAction === 'insert' ? 'insert' : 'send',
+          reactionActionKnown: typeof value.reactionAction === 'string',
           /* 宿主还没重载时这个字段可能不存在（旧 Config）：界面上按默认「开」显示，别显示成关。 */
           wideRightClick: value.wideRightClick !== false,
           dockDocTab: value.dockDocTab === true,
@@ -11970,7 +12005,7 @@ window.__ModuleLoader__.load({
         })
       }, [revisionKey])
 
-      if (props.view === 'summary') return '文档自动打开、文档停靠右侧栏、默认字号、回复锚点队列长度、右键唤出范围、行内代码灰底、划句表情。'
+      if (props.view === 'summary') return '文档自动打开、文档停靠右侧栏、默认字号、回复锚点队列长度、右键唤出范围、行内代码灰底、划句表情、点表情的默认动作。'
       if (form === null) {
         return h('div', { className: 'dsha-set-note' }, '没有拿到配置表单：请从「插件」页打开这个插件的这一行再进「配置」。')
       }
@@ -12017,6 +12052,7 @@ window.__ModuleLoader__.load({
             { op: 'set', path: ['wideRightClick'], value: draft.wideRightClick !== false },
             { op: 'set', path: ['dockDocTab'], value: draft.dockDocTab === true },
             { op: 'set', path: ['reactions'], value: draft.reactions },
+            ...(draft.reactionActionKnown === true ? [{ op: 'set', path: ['reactionAction'], value: draft.reactionAction === 'insert' ? 'insert' : 'send' }] : []),
             /* 0.132：只有这一页上动过、或 Config 里本来就设过，才写 codeGrayBg。 */
             ...((draft.codeGrayBgTouched === true
               || (snapshot.user !== null && typeof snapshot.user === 'object' && snapshot.user.codeGrayBg !== undefined))
@@ -12122,6 +12158,21 @@ window.__ModuleLoader__.load({
               title: '需要 dsh-better-sidebar；不装也能用，会自动用插件自己的窗口',
               onChange: event => edit('dockDocTab', event.target.checked),
             })),
+          /* 0.137：点表情的默认动作（Config reactionAction）。宿主没重载、Config 里还没有这个字段时不显示。 */
+          draft.reactionActionKnown === true
+            ? h(SettingsRow, {
+              label: '点表情只放进输入框',
+              desc: '开：点划句工具条上的表情，只把「引文 → 表情 含义」放进聊天输入框，不发送、不记成批注。关：点表情直接发送（默认）。不论开关，Ctrl / ⌘ + 点击都是放进输入框。',
+            },
+              h('input', {
+                type: 'checkbox',
+                className: 'dsha-set-switch',
+                checked: draft.reactionAction === 'insert',
+                disabled,
+                title: '对应配置项 reactionAction（send / insert）',
+                onChange: event => edit('reactionAction', event.target.checked ? 'insert' : 'send'),
+              }))
+            : null,
           h('div', { className: 'dsha-set-row' },
             h('div', { className: 'dsha-set-main' },
             h('div', { className: 'dsha-set-label' }, '划句表情'),
@@ -12223,7 +12274,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

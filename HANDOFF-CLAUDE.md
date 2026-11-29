@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.136.8**（2026-11-29 这一轮从 0.124.1 做到这里，详见 CHANGELOG）。**已发布**：tag `v0.136.3`–`v0.136.8` 由 DSH 会话打在 40891cd / 8e4911b / 3532a81 / d95c24a / 999875b / dd5718c，Release 正文在 `v0.136.8`（Latest） |
+| 版本 | **0.137.0**（收尾包，改了 index.js，**要重启 DSH**；等 DSH 会话重启后核验、打 tag）。上一批**已发布**：tag `v0.136.3`–`v0.136.8` 由 DSH 会话打在 40891cd / 8e4911b / 3532a81 / d95c24a / 999875b / dd5718c，Release 正文在 `v0.136.8`（Latest） |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **858/858** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **878/878** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
@@ -23,16 +23,17 @@
 - **每日快照**：0.136.1 起，7 天以前的快照挪进 `<根>/_trash/_backup-<名>`，不再删除。md 落盘也是 0.136.1 起才有保护：`.md.bak`（EXCL）加原子写。见 FORMAT.md「md 文档怎么落盘」。**0.136.1 改了 index.js，要重启 DSH 才生效。**
 - **跨会话副本**：0.136.5 修了长副本的根因：藏着的文档页签实例会扫屏幕上别的会话的聊天，见 CHANGELOG。真机过（106 秒、切 4 次会话，目录不变）。已经长出来的两份副本，DSH 会话手动挪进了 `_trash`。那两个会话的 localStorage 里可能还存着聊天键条目，无害。用户**不要**插件内的「清理跨会话副本」动作。
 - **真机没走通的一条**：「真跨两格仍判跨格」只有断言加反向验证覆盖，DSH 会话在真机上拖不稳，Release 里没写成已验证。以后谁有机会在真机上跨两格拖一次，补上。
-- **docs 小尾巴**：FORMAT.md 还没写表情 Ctrl+点击（放进输入框、不发送、不记批注）。下次发版时带上，不单独发版。
+- **docs 小尾巴**：0.137.0 已补进 FORMAT.md「点工具条上的表情做什么」。
+- **migrateLegacy**：0.137.0 起搬完把原件挪 `_trash`，不再 unlink。index.js 里剩下的 `fs.unlink` 只删自己写的临时文件、和「拷进 _trash 成功后移走原位置」那一步。
 - **诊断都删干净了**：0.136.8 删掉了 `[diag-bar]`。`instanceRef` 和 `docToolbar.owner` 是修复本身要用的，留着。现在插件里没有任何临时诊断。
 - **多实例是这一轮两个 bug 的同一个根子**：DSH 侧栏为去过的会话各留一个文档页签实例，它们都在看 document 级的东西，一个是聊天区（0.136.5 修），一个是 mouseup（0.136.6 修）。以后凡是在 document 上挂监听、或者读 document 级 DOM 的代码，都要先问一句：藏着的实例也会这么做吗？
-- **待加的配置项**：`reactionAction`（send / insert，Ctrl+点击永远是 insert），下次动 index.js 时一起加。
+- **`reactionAction` 配置项**：0.137.0 加上了（send 默认 / insert，Ctrl+点击永远 insert；设置页只在宿主认得这个字段时显示、才写）。聊天里的表情条 Ctrl+点击以前照样发送，0.137.0 一起修了。
 - **`fs.access` 预检还剩几处**（index.js 约 308 / 1727 / 1778 / 1813 / 1931 行）：都只在读文件或判断路径时用，catch 一律当「不存在」处理，最坏结果是把别的错误报成「不存在」，**不会覆盖数据**。写盘路径上会覆盖的三处（时间戳备份、挪 `_trash`、`.bak`）0.134.1 和 0.134.2 已经改成 `COPYFILE_EXCL`。以后新写「先查在不在、再写」的代码，一律改用 EXCL / EEXIST，不再预检。
 - **md 表格批注**：0.135.0 起可以批注，0.136.0 起格内批注可以「写回这一格」（locator 可选 `cell`，纯函数 `planTableCellWriteBack`）。规则见 FORMAT.md「Markdown 表格里的批注」。以后改这一块要守住：
   - 表格块上的格式按钮和 `applyInline` / `applyBlockKind` 必须继续挡住（A6）；
   - 「追加到段后 / 写回这段」对表格块不给；
   - 写回只改那一格的字，改完结构核对不过就放弃。
-  待真机：0.136 的 R 项（写回前后对 md 做逐行 diff，只允许那一格变）。另外，client.js 里 `quoteInDocBlocks` 的注释还写着「退回原文（md 源码）」，实际退回的是块的 `text`；下次动代码时改掉（0.135 的口径更正见 CHANGELOG）。
+  待真机：0.136 的 R 项（写回前后对 md 做逐行 diff，只允许那一格变）。`quoteInDocBlocks` 的注释 0.137.0 已改对（退回的是块的 `text`，不是 md 源码）。
 - 阴影在浅色主题下偏重（审计 P5），约定先不动。审计表在 `.lab\light-theme-audit-0.133.md`。
 
 Node 用 DSH 自带的：`C:\Users\31226\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`
