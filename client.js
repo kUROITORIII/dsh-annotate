@@ -2102,7 +2102,8 @@ window.__ModuleLoader__.load({
       const sid = doc === null || doc === undefined || typeof doc.sid !== 'string' ? '' : doc.sid
       const text = doc === null || doc === undefined || typeof doc.source !== 'string' ? '' : doc.source
       if (sid === '' || text === '') return
-      if (shouldWriteDoc(doc) !== true) return
+      /* 0.136.5：带上「当前会话」（顶栏文档按钮报上来的 docSid），sid 对不上的不写。 */
+      if (shouldWriteDoc(doc, typeof state.docSid === 'string' ? state.docSid : '') !== true) return
       /* **只有「本地改过」的内容才允许写盘。**
          以前从聊天采纳来的、从文件读来的内容也会写回去：模型用 doc_replace 改了文件，
          客户端下一拍把内存里的旧文写回，外部改动就被顶掉
@@ -3477,10 +3478,13 @@ window.__ModuleLoader__.load({
      * 规则：**只有本地改过（local）或还没有对应文件时才写**。
      * 从聊天采纳、从文件读回来的内容一律不写——它们是「别人写的」，写回去会把外部改动顶掉。
      */
-    function shouldWriteDoc(doc) {
+    function shouldWriteDoc(doc, currentSid) {
       if (doc === null || doc === undefined) return false
       if (typeof doc.source !== 'string' || doc.source === '') return false
       if (typeof doc.sid !== 'string' || doc.sid === '') return false
+      /* 0.136.5：知道「当前会话」时，doc.sid 和它对不上就一律不写（双保险；主修在 load 里「藏着的实例不扫聊天」）。
+         不传 currentSid 的调用方（老测试、没有会话上下文的地方）行为不变。 */
+      if (typeof currentSid === 'string' && currentSid !== '' && doc.sid !== currentSid) return false
       if (doc.local === true) return true
       /* 白名单：只有「本会话聊天里真的扫到的那份」才允许落盘（origin 由聊天采纳时打上）。
          从文档库 / 磁盘采纳来的一律不写 —— 那正是副本自己繁殖、并且写到别人目录的来源
@@ -6447,7 +6451,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.136.4'
+    const PLUGIN_VERSION = '0.136.5'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7084,6 +7088,17 @@ window.__ModuleLoader__.load({
         if (r < rows.length - 1) cursor += TABLE_ROW_SEP.length
       }
       return null
+    }
+
+    /** 0.136.5 · 这个元素现在真的显示在屏幕上（有宽有高）。藏起来的面板实例（display:none / 0×0）返回 false。 */
+    function elementShown(element) {
+      try {
+        if (element === null || element === undefined || typeof element.getBoundingClientRect !== 'function') return false
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      } catch (error) {
+        return false
+      }
     }
 
     /** 0.136.4 · [diag-bar] 写一行（每个会话最多 6 行，单行 ≤ 400 字）。诊断用，下一版删。 */
@@ -9925,6 +9940,12 @@ window.__ModuleLoader__.load({
         const load = () => {
           const scan = scanDocBlocks()
           if (!alive) return
+          /* 0.136.5：**看不见的面板实例不许拿聊天区当自己的**。scanDocBlocks 扫的是屏幕上那一个聊天区（document 级的 [data-chat-flow]），
+             而 DSH 的侧栏会为去过的会话各留一个文档页签实例（藏起来、框是 0×0，但轮询照跑）。
+             藏着的那个（会话 B）扫到屏幕上会话 A 的聊天，就把 A 的 dsh-doc 记进 B 的文档库、按 sid=B 采纳，再落盘到 B 的目录——
+             这就是「同一份文档在三个会话目录里各有一份、字节相同」（2026-11-29 sha 实证）。
+             所以：正文框没尺寸（藏着）就整段跳过：不记基线、不入库、不采纳；等它真被切到前台、看得见了再扫。 */
+          if (!elementShown(bodyRef.current)) return
           {
             const foundNow = typeof scan.found === 'string' ? scan.found : ''
             if (foundNow !== lastFoundText) {
@@ -12218,7 +12239,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
