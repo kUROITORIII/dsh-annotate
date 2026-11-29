@@ -344,10 +344,12 @@ window.__ModuleLoader__.load({
 .dsha-card-note{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .dsha-reply{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .dsha-card-open .dsha-card-note,.dsha-card-open .dsha-reply{display:block;-webkit-line-clamp:unset;overflow:visible}
-.dsha-search{width:132px;height:22px;padding:0 7px;border-radius:6px;font-family:inherit;font-size:11.5px;
+.dsha-search{width:150px;height:22px;padding:0 7px;border-radius:6px;font-family:inherit;font-size:11.5px;
   border:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-bg-base) 70%,transparent);
-  color:var(--dsw-alias-label-primary);outline:none}
-.dsha-search:focus{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent)}
+  color:var(--dsw-alias-label-primary);outline:none;transition:width .15s ease,border-color .12s ease}
+.dsha-search:focus{width:190px;border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 55%,transparent)}
+/* 0.133.6：有字时一圈状态蓝、保持加宽——在筛选就看得出来（以前 132px 夹在按钮中间，很容易漏看）。 */
+.dsha-search:not(:placeholder-shown){width:190px;border-color:var(--dsha-status-blue)}
 .dsha-flash{font-size:11px;color:var(--dsw-alias-brand-primary,#8aa0ff);flex:none}
 .dsha-doc-editable{outline:none;border-radius:4px;white-space:pre-wrap;
   box-shadow:inset 0 0 0 1px transparent}
@@ -729,6 +731,8 @@ window.__ModuleLoader__.load({
   transition:background .12s ease,border-color .12s ease}
 .dsha-drawer-row:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border-color:var(--dsw-alias-border-l1)}
 .dsha-drawer-row[data-status="failed"]{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent)}
+.dsha-drawer-row:focus{outline:none}
+.dsha-drawer-row:focus-visible{outline:2px solid var(--dsha-status-blue);outline-offset:-2px}
 .dsha-drawer-quote{font-size:12px;line-height:1.55;padding-left:8px;-webkit-line-clamp:1;
   border-left:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 45%,transparent)}
 .dsha-drawer-say{font-size:13px;line-height:1.55;color:var(--dsw-alias-label-primary)}
@@ -6408,7 +6412,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.5'
+    const PLUGIN_VERSION = '0.133.6'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9393,11 +9397,27 @@ window.__ModuleLoader__.load({
         window.addEventListener('pointercancel', up)
       }
 
-      /* Esc：先关抽屉，再收放大。 */
+      /* Esc 逐层关，一次只关一层（0.133.6 · 第 3 条）：
+         最里层（表格候选值浮层 / 批注框 / 单元格编辑框 / 查找框这类自己管 Esc 的输入框）→ 划句工具条 → 线程卡 → 抽屉 → 文档窗 → 放大。
+         这个监听挂在 document 的捕获阶段，比里层自己的监听先跑，所以碰到里层还开着就直接让出，不抢着关外层。 */
       React.useEffect(() => {
         if (!open) return undefined
         const onKey = (event) => {
-          if (event.key !== 'Escape') return
+          if (event.key !== 'Escape' || event.defaultPrevented) return
+          if (document.querySelector('.dsha-cell-pick') !== null) return
+          if (state.surface !== null && state.surface !== undefined) return
+          if (state.docPending !== null && state.docPending !== undefined) return
+          const target = event.target
+          const inThread = target instanceof Element && target.closest('.dsha-thread') !== null
+          if (target instanceof Element && !inThread && target.closest('input, textarea, select, [contenteditable="true"]') !== null) return
+          if (state.docToolbar !== null && state.docToolbar !== undefined) {
+            commit({ docToolbar: null })
+            return
+          }
+          if (state.docThread !== null && state.docThread !== undefined) {
+            commit({ docThread: null })
+            return
+          }
           if (state.docDrawer === true) {
             commit({ docDrawer: false })
             return
@@ -9411,6 +9431,16 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKey, true)
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open, wide])
+
+      /* 0.133.6 · 第 3 条：抽屉一打开，焦点落到第一条，↑↓ 就能走、Enter 打开线程卡（行上的 onKeyDown）。 */
+      React.useEffect(() => {
+        if (state.docDrawer !== true) return undefined
+        const timer = window.setTimeout(() => {
+          const first = document.querySelector('.dsha-drawer [data-drawer-row="1"]')
+          if (first instanceof HTMLElement) first.focus({ preventScroll: true })
+        }, 0)
+        return () => window.clearTimeout(timer)
+      }, [state.docDrawer])
 
       /* 抽屉：点外面就关（点「批注 N」按钮让它自己开关）。 */
       React.useEffect(() => {
@@ -11306,7 +11336,27 @@ window.__ModuleLoader__.load({
                   key: entry.id,
                   className: 'dsha-drawer-row',
                   'data-status': entry.status,
+                  /* 0.133.6：可聚焦，↑↓ 在条目间走、Enter / 空格打开线程卡。 */
+                  'data-drawer-row': '1',
+                  tabIndex: 0,
+                  role: 'button',
                   onClick: () => openThreadFor(entry),
+                  onKeyDown: (event) => {
+                    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                      event.preventDefault()
+                      const list = event.currentTarget.parentElement
+                      const rows = list === null ? [] : Array.from(list.querySelectorAll('[data-drawer-row="1"]'))
+                      const at = rows.indexOf(event.currentTarget)
+                      const next = rows[Math.max(0, Math.min(rows.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))]
+                      if (next instanceof HTMLElement) {
+                        next.focus({ preventScroll: true })
+                        next.scrollIntoView({ block: 'nearest' })
+                      }
+                    } else if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      openThreadFor(entry)
+                    }
+                  },
                 },
                   h('div', { className: 'dsha-drawer-quote' }, String(entry.quote === undefined ? '' : entry.quote)),
                   h('div', { className: 'dsha-drawer-say' },
