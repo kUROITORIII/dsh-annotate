@@ -384,19 +384,35 @@ window.__ModuleLoader__.load({
 .dsha-file-notice{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding:6px 10px;border-radius:6px;font-size:12px;
   background:rgba(255,150,60,.14);color:var(--dsw-alias-label-primary)}
 .dsha-file-notice button{margin-left:auto}
-.dsha-tv-wrap{overflow:auto;max-height:100%}
-.dsha-tv{border-collapse:separate;border-spacing:0;font-size:12px;line-height:1.55}
+/* ---- 0.127 · UI ②：表格视图（只作用于 .dsha-tv* / .dsha-wb*；状态胶囊与候选浮层在 ④） ----
+   规则：外框一圈细线 + 圆角 8；单元格 6/10 内边距、13px；表头与行号是不透明的浅底（吸附时盖得住下面）；
+   行悬停淡底；选中格主题色描边；有批注的格子是淡底 + 右侧小角标；颜色全走 --dsw-alias-*。 */
+.dsha-tv-wrap{overflow:auto;max-height:100%;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+.dsha-tv{border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.5;width:max-content;min-width:100%}
 .dsha-tv th,.dsha-tv td{border-right:1px solid var(--dsw-alias-border-l1);border-bottom:1px solid var(--dsw-alias-border-l1);
-  padding:4px 8px;text-align:left;vertical-align:top;white-space:pre-wrap;max-width:360px;cursor:cell}
-.dsha-tv thead th{position:sticky;top:0;z-index:1;font-weight:600;white-space:nowrap;
+  padding:6px 10px;text-align:left;vertical-align:top;white-space:pre-wrap;min-width:64px;max-width:360px;cursor:cell;
+  color:var(--dsw-alias-label-primary)}
+.dsha-tv tr>:last-child{border-right:none}
+.dsha-tv tbody tr:last-child>*{border-bottom:none}
+.dsha-tv thead th{position:sticky;top:0;z-index:1;font-size:12.5px;font-weight:500;white-space:nowrap;
+  color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2,#2a2a2e)}
+.dsha-tv tbody tr:hover>td:not(.dsha-tv-rn){background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}
+.dsha-tv .dsha-tv-rn{position:sticky;left:0;min-width:0;width:36px;padding:6px 6px;text-align:center;cursor:default;
+  font-size:11.5px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);
   background:var(--dsw-alias-bg-layer-2,#2a2a2e)}
-.dsha-tv .dsha-tv-rn{position:sticky;left:0;color:var(--dsw-alias-label-secondary);text-align:right;cursor:default;
-  background:var(--dsw-alias-bg-layer-2,#2a2a2e);font-weight:400}
-.dsha-tv td[data-on="1"]{outline:2px solid rgba(77,107,254,.8);outline-offset:-2px}
-.dsha-tv td[data-status="queued"]{background:rgba(77,107,254,.20)}
-.dsha-tv td[data-status="sent"]{background:rgba(77,107,254,.30)}
-.dsha-tv td[data-status="answered"]{background:rgba(60,190,120,.28)}
-.dsha-tv-foot{padding:6px 2px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dsha-tv thead .dsha-tv-rn{z-index:2}
+.dsha-tv td[data-on="1"],.dsha-tv th[data-on="1"]{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+.dsha-tv td[data-status="queued"],.dsha-tv tbody tr:hover>td[data-status="queued"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.dsha-tv td[data-status="sent"],.dsha-tv tbody tr:hover>td[data-status="sent"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,transparent)}
+.dsha-tv td[data-status="answered"],.dsha-tv tbody tr:hover>td[data-status="answered"]{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 16%,transparent)}
+.dsha-tv-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;margin-left:6px;padding:0 4px;
+  border-radius:4px;font-size:10.5px;font-weight:500;line-height:1;vertical-align:1px;cursor:pointer;
+  color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}
+.dsha-tv-badge[data-status="answered"]{color:var(--dsw-alias-state-success-primary,#3fb950);
+  background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 20%,transparent)}
+.dsha-tv-ftext{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--dsw-alias-label-secondary);opacity:.8}
+.dsha-tv-merged{background:color-mix(in srgb,var(--dsw-alias-label-primary) 2%,transparent)}
+.dsha-tv-foot{display:flex;align-items:center;gap:8px;padding:8px 2px 0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
 .dsha-chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;line-height:1.5;
   border:1px solid transparent;white-space:nowrap}
 .dsha-chip[data-tone="green"]{background:rgba(63,185,80,.18);color:#4ec26b;border-color:rgba(63,185,80,.35)}
@@ -447,10 +463,21 @@ window.__ModuleLoader__.load({
 .dsha-cell-pick .dsha-mini:hover{background:var(--dsw-alias-bg-layer-2)}
 .dsha-tv-edit{width:100%;box-sizing:border-box;font:inherit;font-size:12px;padding:2px 4px;border-radius:4px;
   border:1px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
-.dsha-tv-fx{display:inline-block;margin-right:4px;font-size:10px;font-style:italic;color:#8aa0ff;cursor:help}
+.dsha-tv-fx{display:inline-block;margin-right:5px;font-size:11px;font-style:italic;font-weight:500;
+  color:var(--dsw-alias-brand-primary);opacity:.85;cursor:help}
+/* 工作表标签：下划线式（Notion / Excel 底部标签那种），当前那张主题色下划线 + 文字变亮。 */
 .dsha-wb{display:flex;flex-direction:column;min-height:0}
-.dsha-wb-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 8px}
-.dsha-wb-count{margin-left:5px;padding:0 5px;border-radius:8px;font-size:10px;background:rgba(77,107,254,.30)}
+.dsha-wb-tabs{display:flex;flex-wrap:wrap;gap:2px;margin:0 0 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dsha-wb-tab{display:inline-flex;align-items:center;gap:6px;height:30px;margin-bottom:-1px;padding:0 10px;border:none;
+  border-bottom:2px solid transparent;background:transparent;font:inherit;font-size:12.5px;white-space:nowrap;cursor:pointer;
+  color:var(--dsw-alias-label-secondary);transition:color .12s ease,border-color .12s ease}
+.dsha-wb-tab:hover{color:var(--dsw-alias-label-primary)}
+.dsha-wb-tab[aria-selected="true"]{color:var(--dsw-alias-label-primary);font-weight:500;border-bottom-color:var(--dsw-alias-brand-primary)}
+.dsha-wb-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:4px;
+  font-size:10.5px;font-weight:500;line-height:1;color:var(--dsw-alias-label-secondary);
+  background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent)}
+.dsha-wb-tab[aria-selected="true"] .dsha-wb-count{color:var(--dsw-alias-brand-primary);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent)}
 .dsha-export-wrap{position:relative;display:inline-flex}
 .dsha-export-menu{position:absolute;top:100%;left:0;margin-top:4px;min-width:210px;padding:4px;border-radius:8px;z-index:6;
   background:var(--dsw-alias-bg-layer-2,#2a2a2e);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.25)}
@@ -5690,7 +5717,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.126.1'
+    const PLUGIN_VERSION = '0.127.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7666,6 +7693,57 @@ window.__ModuleLoader__.load({
      * 点单元格 → 复用现有批注气泡，locator = { kind:'cell', sheet:'', row, col }，引文 `B3: 值`。
      * 有批注的单元格右上角一个数字角标，点角标开线程卡（data-mark，由 DocPanel 的点击处理）。
      */
+    /** 0.127 · UI ②：`B3` → { row:2, col:1 }（从 0 起）；坏输入 → null。和宿主 cellRefToRC 同一规则。 */
+    function parseCellRef(ref) {
+      const m = /^\$?([A-Z]{1,3})\$?(\d{1,7})$/u.exec(String(ref === undefined || ref === null ? '' : ref).trim().toUpperCase())
+      if (m === null) return null
+      let col = 0
+      for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64)
+      return { row: Number(m[2]) - 1, col: col - 1 }
+    }
+
+    /**
+     * 0.127 · UI ②：合并单元格 → 渲染计划。
+     * 宿主只在左上角留值、其余清空（P2），这里让左上角真的跨行跨列，被盖住的格子不画。
+     * 区域裁到已显示的行（maxRow 之前）和列宽之内；跨不了（1×1）或重叠的区域忽略。
+     * @returns {{ spans: Map<string, {rowSpan: number, colSpan: number}>, covered: Set<string> }}
+     */
+    function mergePlan(merges, maxRow, maxCol) {
+      const spans = new Map()
+      const covered = new Set()
+      const rowLimit = Number.isFinite(maxRow) ? maxRow : 0
+      const colLimit = Number.isFinite(maxCol) ? maxCol : 0
+      for (const range of (Array.isArray(merges) ? merges : [])) {
+        const parts = String(range).split(':')
+        const from = parseCellRef(parts[0])
+        const to = parseCellRef(parts[1] === undefined ? parts[0] : parts[1])
+        if (from === null || to === null) continue
+        const r0 = Math.min(from.row, to.row)
+        const c0 = Math.min(from.col, to.col)
+        /* 表头行（第 0 行）在 thead 里，rowSpan 跨不进 tbody：从表头起的合并只横向合并。 */
+        const r1 = r0 === 0 ? 0 : Math.min(Math.max(from.row, to.row), rowLimit - 1)
+        const c1 = Math.min(Math.max(from.col, to.col), colLimit - 1)
+        if (r0 >= rowLimit || c0 >= colLimit || (r1 === r0 && c1 === c0)) continue
+        const head = String(r0) + ':' + String(c0)
+        let clash = covered.has(head) || spans.has(head)
+        for (let r = r0; r <= r1 && !clash; r += 1) {
+          for (let c = c0; c <= c1; c += 1) {
+            const key = String(r) + ':' + String(c)
+            if (covered.has(key) || (spans.has(key) && key !== head)) { clash = true; break }
+          }
+        }
+        if (clash) continue
+        spans.set(head, { rowSpan: r1 - r0 + 1, colSpan: c1 - c0 + 1 })
+        for (let r = r0; r <= r1; r += 1) {
+          for (let c = c0; c <= c1; c += 1) {
+            if (r === r0 && c === c0) continue
+            covered.add(String(r) + ':' + String(c))
+          }
+        }
+      }
+      return { spans, covered }
+    }
+
     function TableView(props) {
       const doc = props.doc
       const sessionId = props.sessionId
@@ -7816,6 +7894,10 @@ window.__ModuleLoader__.load({
       }
       if (rows.length === 0) return h('div', { className: 'dsha-file-tip' }, '这个表格是空的。')
       const width = rows.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0)
+      const shown = Math.min(rows.length, limit + 1)
+      /* 0.127 · UI ②：合并单元格真的跨行跨列（只算已显示的行；被盖住的格子不画）。
+         放在 cellOf 之前：渲染路径里新加的 const 一律先定义后使用（0.120.0 白屏教训）。 */
+      const plan = mergePlan(props.merges, shown, width)
       const openCell = (event, r, c) => {
         const target = event.target
         if (target instanceof Element && target.closest('[data-mark]') !== null) return
@@ -7881,12 +7963,17 @@ window.__ModuleLoader__.load({
             }, options.map(one => h('option', { key: one, value: one }, one))))
         }
         const tone = statusOptionsOf(c) === null ? '' : toneForCell(c, value)
+        /* 0.127 · UI ②：公式格没有缓存值（文件没在 Excel 里算过）时，用灰色等宽字显示公式本身，不再只剩一个 ƒ 像空格子。 */
         const cellBody = tone === ''
-          ? value
+          ? (value === '' && formula !== '' ? h('span', { className: 'dsha-tv-ftext' }, formula) : value)
           : h('span', { className: 'dsha-chip', 'data-tone': tone }, value === '' ? '—' : value)
+        const span = plan.spans.get(key)
         return h(tag, {
           key: String(c),
           'data-cell': key,
+          colSpan: span === undefined || span.colSpan <= 1 ? undefined : span.colSpan,
+          rowSpan: span === undefined || span.rowSpan <= 1 ? undefined : span.rowSpan,
+          className: span === undefined ? undefined : 'dsha-tv-merged',
           'data-pickable': statusOptionsOf(c) === null ? undefined : '1',
           'data-on': selected === key ? '1' : undefined,
           'data-status': here === undefined ? undefined : marksStatus(here),
@@ -7914,21 +8001,22 @@ window.__ModuleLoader__.load({
           newest === null
             ? null
             : h('span', {
-              className: 'dsha-doc-span',
+              className: 'dsha-tv-badge',
               'data-mark': newest.id,
               'data-status': marksStatus(here),
               title: String(here.length) + ' 条批注 · 点开看',
-              style: { marginLeft: '6px', padding: '0 5px', fontSize: '10px', cursor: 'pointer' },
             }, String(here.length)))
       }
       const columns = []
       for (let c = 0; c < width; c += 1) columns.push(c)
-      const shown = Math.min(rows.length, limit + 1)
+      const cellsOf = (tag, r) => columns
+        .filter(c => plan.covered.has(String(r) + ':' + String(c)) !== true)
+        .map(c => cellOf(tag, r, c))
       const body = []
       for (let r = 1; r < shown; r += 1) {
         body.push(h('tr', { key: String(r) },
           h('td', { className: 'dsha-tv-rn' }, String(r + 1)),
-          columns.map(c => cellOf('td', r, c))))
+          cellsOf('td', r)))
       }
       const truncated = typeof props.truncated === 'boolean'
         ? props.truncated
@@ -8065,7 +8153,7 @@ window.__ModuleLoader__.load({
           h('thead', null,
             h('tr', null,
               h('th', { className: 'dsha-tv-rn' }, '1'),
-              columns.map(c => cellOf('th', 0, c)))),
+              cellsOf('th', 0))),
           h('tbody', null, body)),
         h('div', { className: 'dsha-tv-foot' },
           String(rows.length) + ' 行 × ' + String(width) + ' 列'
@@ -8074,7 +8162,6 @@ window.__ModuleLoader__.load({
             ? h('button', {
               type: 'button',
               className: 'dsha-mini',
-              style: { marginLeft: '8px' },
               onClick: () => setLimit(value => value + TABLE_PAGE_ROWS),
             }, '再显示 ' + String(Math.min(TABLE_PAGE_ROWS, rows.length - shown)) + ' 行')
             : null),
@@ -8109,7 +8196,7 @@ window.__ModuleLoader__.load({
                 key: String(order) + ':' + sheet.name,
                 type: 'button',
                 role: 'tab',
-                className: order === index ? 'dsha-mini dsha-mini-on' : 'dsha-mini',
+                className: 'dsha-wb-tab',
                 'aria-selected': order === index ? 'true' : 'false',
                 title: sheet.name + ' · ' + String(sheet.rows.length) + ' 行' + (count > 0 ? ' · ' + String(count) + ' 条批注' : ''),
                 onClick: () => setActive(order),
@@ -8124,6 +8211,7 @@ window.__ModuleLoader__.load({
           marks,
           sheet: current.name,
           formulas: current.formulas,
+          merges: current.merges,
           truncated: current.truncated === true,
           rows: current.rows,
           onChanged: props.onChanged,
@@ -10720,6 +10808,8 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
+        /* 0.127 · UI ② */
+        parseCellRef, mergePlan,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
