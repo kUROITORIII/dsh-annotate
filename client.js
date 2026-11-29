@@ -2923,6 +2923,215 @@ window.__ModuleLoader__.load({
       return (base === '' ? '表格' : base) + ' · 批注.csv'
     }
 
+    /* ---------------------------------------------------------------- 0.133 · 「改后.xlsx」 */
+
+    /**
+     * 表格格子回复里的新值：最后一处「新文：X」那一行的 X（去掉包着的引号 / 反引号 / 加粗）；没有就 ''。
+     * 只给单元格批注用——md 段落仍走原来那条（至少 4 个字），两条规则分开，不互相放宽。
+     */
+    function cellSuggestionOf(text) {
+      const lines = String(text === undefined || text === null ? '' : text).split('\n')
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const at = lines[i].lastIndexOf('新文')
+        if (at < 0) continue
+        const m = /^新文(?:\*\*)?[:：](?:\*\*)?[ \t]*(.*)$/u.exec(lines[i].slice(at))
+        if (m === null) continue
+        let value = m[1].trim()
+        value = value.replace(/^[「“"'`*]+/u, '').replace(/[」”"'`*。]+$/u, '').trim()
+        return value.length > 0 && value.length <= 1000 ? value : ''
+      }
+      return ''
+    }
+
+    /** 宿主跳过原因 → 给人看的字（跳过清单里的「原因」列）。 */
+    const XLSX_SKIP_REASON = {
+      'bad-ref': '格子位置不对',
+      'no-sheet': '原表里找不到这个工作表',
+      'no-cell': '原表里没有这个格子（空格子没写过）',
+      merged: '在合并单元格里（不是左上角）',
+      formula: '格子是公式，不覆盖',
+      date: '格子是日期格式，暂不写',
+      same: '新值和原值一样',
+      empty: '新值是空的',
+      'bad-char': '新值里有表格存不了的控制字符',
+      duplicate: '同一格重复',
+    }
+
+    /**
+     * 这份表格上的格子批注 → { edits, skipped }。
+     * 写：状态是「已回复 / 已解决」且有新值（suggested）；同一格多条结论一致就合成一条，不一致整格跳过。
+     * 其余全部进 skipped（每条批注要么写进去、要么在清单里，不悄悄丢）。
+     */
+    function planXlsxExport(list, doc) {
+      const key = doc !== null && doc !== undefined && typeof doc.key === 'string' ? doc.key : ''
+      const edits = []
+      const skipped = []
+      const groups = new Map()
+      const picked = (Array.isArray(list) ? list : []).filter(entry => isCellAnnotationOf(entry, key))
+      for (const entry of picked) {
+        const loc = entry.locator
+        const base = {
+          id: entry.id,
+          sheet: typeof loc.sheet === 'string' ? loc.sheet : '',
+          row: loc.row,
+          col: loc.col,
+          note: String(entry.note === undefined || entry.note === null ? '' : entry.note),
+          value: typeof entry.suggested === 'string' ? entry.suggested.trim() : '',
+        }
+        if (entry.status === 'queued') { skipped.push({ ...base, reason: '还没发出去' }); continue }
+        if (entry.status === 'sent') { skipped.push({ ...base, reason: '还没收到回复' }); continue }
+        if (entry.status === 'failed') { skipped.push({ ...base, reason: '没发出去' }); continue }
+        if (entry.status !== 'answered' && entry.status !== 'resolved') {
+          skipped.push({ ...base, reason: '状态认不出：' + String(entry.status) })
+          continue
+        }
+        if (base.value === '') { skipped.push({ ...base, reason: '回复里没有「新文：」' }); continue }
+        const cellKey = base.sheet + '\u0000' + String(base.row) + ':' + String(base.col)
+        const group = groups.get(cellKey)
+        if (group === undefined) groups.set(cellKey, [base])
+        else group.push(base)
+      }
+      for (const group of groups.values()) {
+        const values = new Set(group.map(one => one.value))
+        if (values.size > 1) {
+          for (const one of group) skipped.push({ ...one, reason: '同一格有不同的新值' })
+          continue
+        }
+        const first = group[0]
+        edits.push({ id: first.id, ids: group.map(one => one.id), sheet: first.sheet, row: first.row, col: first.col, value: first.value, notes: group.map(one => one.note) })
+      }
+      return { edits, skipped }
+    }
+
+    /** 跳过清单.csv：列 `文件,工作表,单元格,原因,批注,新值`；UTF-8 带 BOM、CRLF、RFC 4180 转义；按工作表 → 行 → 列排。 */
+    function xlsxSkipListCsv(fileName, skipped) {
+      const cell = (value) => {
+        const text = String(value === undefined || value === null ? '' : value)
+        return /[",\r\n]/u.test(text) || /^\s|\s$/u.test(text) ? '"' + text.replace(/"/gu, '""') + '"' : text
+      }
+      const rows = (Array.isArray(skipped) ? skipped : []).slice().sort((a, b) => (
+        String(a.sheet).localeCompare(String(b.sheet)) || (a.row - b.row) || (a.col - b.col)
+      ))
+      const out = [['文件', '工作表', '单元格', '原因', '批注', '新值'].join(',')]
+      for (const one of rows) {
+        const at = Number.isInteger(one.row) && Number.isInteger(one.col) ? cellLabel(one.row, one.col) : ''
+        out.push([fileName, one.sheet, at, one.reason, one.note, one.value].map(cell).join(','))
+      }
+      return '﻿' + out.join('\r\n') + '\r\n'
+    }
+
+    /** `<原名去扩展> · 改后.xlsx` / `<原名去扩展> · 跳过清单.csv`；.xlsm 保留 .xlsm（带宏的包改成 .xlsx，Excel 会拒开）。 */
+    function xlsxExportNames(fileName) {
+      const raw = String(fileName === undefined || fileName === null ? '' : fileName)
+      const base = raw.replace(/\.[^./\\]+$/u, '')
+      const stem = base === '' ? '表格' : base
+      const ext = /\.xlsm$/iu.test(raw) ? '.xlsm' : '.xlsx'
+      return { xlsx: stem + ' · 改后' + ext, skip: stem + ' · 跳过清单.csv' }
+    }
+
+    /** 一句话汇总（面板提示）：写入/跳过数 + 前几条跳过原因——第二个文件被浏览器拦了也能在这里看到。 */
+    function xlsxExportSummary(written, skipped) {
+      const head = '改后.xlsx：写入 ' + String(written) + ' 格，跳过 ' + String(skipped.length) + ' 格'
+      if (skipped.length === 0) return head
+      const some = skipped.slice(0, 4).map(one => (
+        (Number.isInteger(one.row) && Number.isInteger(one.col) ? cellLabel(one.row, one.col) : '?') + ' ' + one.reason
+      ))
+      return head + '（' + some.join('；') + (skipped.length > 4 ? '；…' : '') + '，全部见「跳过清单.csv」）'
+    }
+
+    /** 把一段字节存成本地文件（Blob + a.click，同 downloadText）。 */
+    function downloadBytes(name, bytes, mime) {
+      try {
+        const blob = new Blob([bytes], { type: mime })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = name
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        setTimeout(() => URL.revokeObjectURL(url), 4000)
+        return true
+      } catch (error) {
+        return false
+      }
+    }
+
+    function base64ToBytes(text) {
+      const raw = atob(String(text))
+      const bytes = new Uint8Array(raw.length)
+      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
+      return bytes
+    }
+
+    let xlsxExporting = false
+
+    /**
+     * 导出「改后.xlsx」：宿主只读原文件、回改好的字节；先下 xlsx，隔 300ms 再下跳过清单。
+     * 自检不过 / 宿主报错：不下载任何 xlsx，只报原因。全程 try/catch，失败不影响面板。
+     * @returns {Promise<string>} 给面板看的一句话
+     */
+    async function exportEditedXlsx(sessionId, doc) {
+      if (xlsxExporting) return '正在导出，稍等'
+      xlsxExporting = true
+      try {
+        const fileName = doc !== null && doc !== undefined && typeof doc.fileName === 'string' ? doc.fileName : ''
+        if (fileName === '' || typeof sessionId !== 'string' || sessionId === '') return '导出失败：不知道是哪份文件'
+        const names = xlsxExportNames(fileName)
+        const plan = planXlsxExport(itemsOf(sessionId), doc)
+        const skipped = plan.skipped.slice()
+        let written = 0
+        if (plan.edits.length > 0) {
+          const response = await fetch('/annotate-file/export-xlsx', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sid: sessionId,
+              path: fileName,
+              edits: plan.edits.map(one => ({ id: one.id, sheet: one.sheet, row: one.row, col: one.col, value: one.value })),
+            }),
+          })
+          const data = await response.json()
+          if (data === null || data.ok !== true) {
+            const why = data === null ? '' : String(data.reason === undefined ? '' : data.reason)
+            const detail = data !== null && typeof data.detail === 'string' && data.detail !== '' ? '（' + data.detail + '）' : ''
+            logLine('改后.xlsx 失败：' + why + detail)
+            return why === 'write-check-failed'
+              ? '没导出：写完自检不通过' + detail + '，没有生成文件，原表没动'
+              : '没导出：' + (why === '' ? '未知原因' : why) + '，原表没动'
+          }
+          const byId = new Map(plan.edits.map(one => [one.id, one]))
+          for (const one of Array.isArray(data.skipped) ? data.skipped : []) {
+            const edit = byId.get(one.id)
+            if (edit === undefined) continue
+            const reason = XLSX_SKIP_REASON[one.reason] || String(one.reason)
+            edit.ids.forEach((id, index) => skipped.push({
+              id, sheet: edit.sheet, row: edit.row, col: edit.col, note: edit.notes[index], value: edit.value, reason,
+            }))
+          }
+          written = Array.isArray(data.written) ? data.written.length : 0
+          if (written > 0 && typeof data.data === 'string' && data.data !== '') {
+            const ok = downloadBytes(names.xlsx, base64ToBytes(data.data), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            if (!ok) return '没导出：浏览器没让下载，原表没动'
+          }
+        }
+        if (skipped.length > 0) {
+          const text = xlsxSkipListCsv(fileName, skipped)
+          if (written > 0) window.setTimeout(() => downloadText(names.skip, text, 'text/csv'), 300)
+          else downloadText(names.skip, text, 'text/csv')
+        }
+        if (written === 0) {
+          return '没有可写的格子，没生成改后.xlsx' + (skipped.length > 0 ? '；' + xlsxExportSummary(0, skipped).replace(/^改后\.xlsx：写入 0 格，/u, '') : '')
+        }
+        return xlsxExportSummary(written, skipped)
+      } catch (error) {
+        console.warn('[annotate] 改后.xlsx 导出失败', error)
+        return '没导出：' + (error instanceof Error ? error.message : String(error)) + '，原表没动'
+      } finally {
+        xlsxExporting = false
+      }
+    }
+
     /** 文档「看过了」的标记：内容戳（编辑时间 + 块数）变了才算新内容。 */
     function docStampOf(doc) {
       if (doc === null || doc === undefined) return ''
@@ -3856,8 +4065,13 @@ window.__ModuleLoader__.load({
           thread.push({ who: 'ai', text: clean, at: Date.now() })
         }
         const patch = { ...entry, status: 'answered', reply: clean, repliedAt: Date.now(), thread }
-        /* 模型建议改原文时只记建议，绝不覆盖用来定位的引文。 */
-        if (fresh !== null && fresh[1].trim().length >= 4) patch.suggested = fresh[1].trim()
+        /* 模型建议改原文时只记建议，绝不覆盖用来定位的引文。
+           0.133：表格格子走自己那条（短值如 12 / 是 也收）；md 段落仍要求至少 4 个字，两条不共用。 */
+        const isCell = entry.locator !== null && entry.locator !== undefined && entry.locator.kind === 'cell'
+        if (isCell) {
+          const value = cellSuggestionOf(clean)
+          if (value !== '') patch.suggested = value
+        } else if (fresh !== null && fresh[1].trim().length >= 4) patch.suggested = fresh[1].trim()
         return patch
       })
       const changed = next.some((entry, index) => entry !== itemsOf(sessionId)[index])
@@ -3990,8 +4204,13 @@ window.__ModuleLoader__.load({
          和用户自己写的正文一眼分开（用户 2026-11-25 提的）。 */
       const head = `关于「${typeof all[0].path === 'string' ? all[0].path : '对话文档'}」的批注`
         + (total > 1 ? ` · 第 ${index + 1}/${total} 批` : '')
+      /* 0.133：有表格格子时多一行提示，让回复带上「新文：值」——「改后.xlsx」只认这一行，不从整段话里猜。
+         放在标题下面（引用块里），不动消息末尾：配对锚点取的是末尾 24 个字。 */
+      const hasCell = all.some(entry => entry !== null && entry !== undefined && entry.locator !== null
+        && entry.locator !== undefined && typeof entry.locator === 'object' && entry.locator.kind === 'cell')
+      const hint = hasCell ? ['> 表格格子要改值的，请在那条回复最后单独写一行「新文：新值」（只写值本身）'] : []
       return {
-        text: ['> ' + head, '', ...lines].join('\n'),
+        text: ['> ' + head, ...hint, '', ...lines].join('\n'),
         assignments,
       }
     }
@@ -6118,7 +6337,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.132.1'
+    const PLUGIN_VERSION = '0.133.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10694,12 +10913,28 @@ window.__ModuleLoader__.load({
                         setExportOpen(false)
                       },
                     }, '批注.csv（' + String(cellCount) + ' 条）'),
-                    h('button', {
-                      type: 'button',
-                      className: 'dsha-mini',
-                      disabled: true,
-                      title: '把已解决的批注写回单元格、另存一份 xlsx：下一版再做',
-                    }, '原名 · 改后.xlsx（下一版）'))
+                    doc.fileKind === 'xlsx' || /\.xlsx$/iu.test(String(doc.fileName || ''))
+                      ? (() => {
+                        const ready = planXlsxExport(itemsOf(sessionId), doc).edits.length
+                        return h('button', {
+                          type: 'button',
+                          className: 'dsha-mini',
+                          disabled: cellCount === 0,
+                          title: cellCount === 0
+                            ? '这份表格上还没有单元格批注'
+                            : '把「已回复且带新文：」的格子写进一份新文件（原表不动）；写不了的另出一份跳过清单.csv',
+                          onClick: () => {
+                            setExportOpen(false)
+                            const shown = doc
+                            void exportEditedXlsx(sessionId, shown).then((message) => {
+                              commit({ docNotice: message })
+                            }, (error) => {
+                              commit({ docNotice: '没导出：' + String(error) + '，原表没动' })
+                            })
+                          },
+                        }, '原名 · 改后.xlsx（可写 ' + String(ready) + ' 格）')
+                      })()
+                      : null)
                   : null)
             })()
             : h('button', {
@@ -11293,6 +11528,7 @@ window.__ModuleLoader__.load({
         fileKindOfName, isFileDoc, fileDocOf, fileOpenNotice, docForStorage, fileDocBlocks, docFingerprint, fileTargetExtra,
         /* 0.116 · P2 */
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
+        cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

@@ -1270,6 +1270,208 @@ async function writeSessionCell(root, sessionId, rawPath, sheet, row, col, value
   return { status: 200, body: { ok: true, row, col, value: text, mtime: after.mtimeMs } }
 }
 
+/* ------------------------------------------------ 0.133 · 「改后.xlsx」：另存一份，原文件只读 */
+/*
+ * 和上面的 writeSessionCell 不同：这里**从不写盘**，只把改好的字节回给客户端下载。
+ * 只换目标 sheet xml 里那几个 <c>，其余 zip 条目原样拷贝（公式 / 合并 / 其他表 / 图表不动）。
+ * 写完重新解析自检，任何一处和预期不符就不出文件。
+ */
+
+/** 一次最多写多少格。 */
+const XLSX_EXPORT_MAX_EDITS = 2000
+
+/** styles.xml → 每个 cellXfs 下标的 { text, date }：text = 数字格式是「@」（文本），date = 日期格式。 */
+function xlsxStyleKinds(stylesXml) {
+  const kinds = []
+  if (typeof stylesXml !== 'string' || stylesXml === '') return kinds
+  const custom = {}
+  const fmtRe = /<numFmt\b([^>]*?)\/?>/gu
+  let fm = fmtRe.exec(stylesXml)
+  while (fm !== null) {
+    const a = xmlAttrs(fm[1])
+    if (a.numFmtId !== undefined) custom[Number(a.numFmtId)] = String(a.formatCode === undefined ? '' : a.formatCode)
+    fm = fmtRe.exec(stylesXml)
+  }
+  const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/u.exec(stylesXml)
+  if (xfs === null) return kinds
+  const xfRe = /<xf\b([^>]*?)(?:\/>|>)/gu
+  let xm = xfRe.exec(xfs[1])
+  while (xm !== null) {
+    const id = Number(xmlAttrs(xm[1]).numFmtId)
+    const code = custom[id]
+    kinds.push({
+      text: id === 49 || (code !== undefined && code.trim() === '@'),
+      date: XLSX_DATE_FMT_IDS.has(id) || (code !== undefined && isDateFormatCode(code)),
+    })
+    xm = xfRe.exec(xfs[1])
+  }
+  return kinds
+}
+
+/** 只认「写成数字也一字不差」的数：`12` `-3.5` `0.1` 是；`007` `1.50` `1e3` `+1` 超过 15 位都不是（按文本写）。 */
+function isCanonicalNumber(text) {
+  const s = String(text)
+  if (!/^-?(0|[1-9]\d*)(\.\d*[1-9])?$/u.test(s)) return false
+  if (s.replace(/[-.]/gu, '').replace(/^0+(?=\d)/u, '').length > 15) return false
+  return String(Number(s)) === s
+}
+
+/** 在 sheet xml 里找某个格子（属性顺序不限）：{ index, length, attrs, body } 或 null。 */
+function findCellInSheetXml(xml, ref) {
+  const re = new RegExp('<c\\b[^>]*?\\br="' + ref + '"[^>]*?(?:/>|>([\\s\\S]*?)</c>)', 'u')
+  const hit = re.exec(xml)
+  if (hit === null) return null
+  const open = /^<c\b([^>]*?)\/?>/u.exec(hit[0])
+  return {
+    index: hit.index,
+    length: hit[0].length,
+    attrs: xmlAttrs(open === null ? '' : open[1]),
+    body: hit[1] === undefined ? '' : hit[1],
+  }
+}
+
+/** 两份解析结果逐格比对：除了 written 里的格子（必须等于新值），其余一律不许变。返回不符的原因，'' 表示通过。 */
+function verifyXlsxExport(before, after, written) {
+  if (after === null || after === undefined || !Array.isArray(after.sheets)) return 'unreadable'
+  if (after.sheets.length !== before.sheets.length) return 'sheet-count'
+  const want = new Map(written.map(one => [one.sheet + '\u0000' + String(one.row) + ':' + String(one.col), one.value]))
+  for (let s = 0; s < before.sheets.length; s += 1) {
+    const a = before.sheets[s]
+    const b = after.sheets[s]
+    if (a.name !== b.name) return 'sheet-name:' + a.name
+    if (JSON.stringify(a.formulas || {}) !== JSON.stringify(b.formulas || {})) return 'formulas:' + a.name
+    if (JSON.stringify(a.merges || []) !== JSON.stringify(b.merges || [])) return 'merges:' + a.name
+    if (Boolean(a.truncated) !== Boolean(b.truncated)) return 'truncated:' + a.name
+    if (a.rows.length !== b.rows.length) return 'rows:' + a.name
+    for (let r = 0; r < a.rows.length; r += 1) {
+      if (a.rows[r].length !== b.rows[r].length) return 'width:' + a.name + '!' + String(r + 1)
+      for (let c = 0; c < a.rows[r].length; c += 1) {
+        const key = a.name + '\u0000' + String(r) + ':' + String(c)
+        const expected = want.has(key) ? want.get(key) : a.rows[r][c]
+        if (b.rows[r][c] !== expected) return 'cell:' + a.name + '!' + colName(c) + String(r + 1)
+      }
+    }
+  }
+  return ''
+}
+
+/**
+ * 按 edits 改一份 xlsx 的字节（不碰磁盘）。
+ * edits：[{ id, sheet, row, col, value }]（row/col 从 0 起）。
+ * 跳过原因：bad-ref / no-sheet / no-cell / merged / formula / date / same / empty / bad-char / duplicate。
+ * @returns {{ ok: boolean, buffer: Buffer|null, written: object[], skipped: object[], reason?: string, detail?: string }}
+ */
+function buildEditedXlsx(buf, edits) {
+  const written = []
+  const skipped = []
+  const zip = readZip(buf)
+  const zipText = (name) => {
+    const getter = zip.get(name)
+    if (getter === undefined) throw new Error('缺少条目：' + name)
+    return getter().toString('utf8')
+  }
+  const before = parseXlsx(buf, TABLE_MAX_ROWS, TABLE_MAX_COLS)
+  const kinds = xlsxStyleKinds(zip.has('xl/styles.xml') ? zipText('xl/styles.xml') : '')
+  const pathOf = new Map()
+  const xmlOf = new Map()
+  const seen = new Set()
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    const one = edit !== null && typeof edit === 'object' ? edit : {}
+    const id = String(one.id === undefined || one.id === null ? '' : one.id)
+    const sheetName = String(one.sheet === undefined || one.sheet === null ? '' : one.sheet)
+    const row = Number(one.row)
+    const col = Number(one.col)
+    const value = String(one.value === undefined || one.value === null ? '' : one.value)
+    const skip = reason => skipped.push({ id, sheet: sheetName, row, col, reason })
+    if (!Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0) { skip('bad-ref'); continue }
+    const model = sheetName === '' ? before.sheets[0] : before.sheets.find(sheet => sheet.name === sheetName)
+    if (model === undefined) { skip('no-sheet'); continue }
+    const key = model.name + '\u0000' + String(row) + ':' + String(col)
+    if (seen.has(key)) { skip('duplicate'); continue }
+    if (value === '') { skip('empty'); continue }
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/u.test(value)) { skip('bad-char'); continue }
+    const inMerge = (model.merges || []).some((range) => {
+      const [a, b] = String(range).split(':')
+      const from = cellRefToRC(a)
+      const to = cellRefToRC(b === undefined ? a : b)
+      if (from === null || to === null) return false
+      const inside = row >= from.row && row <= to.row && col >= from.col && col <= to.col
+      return inside && !(row === from.row && col === from.col)
+    })
+    if (inMerge) { skip('merged'); continue }
+    if (!pathOf.has(model.name)) pathOf.set(model.name, xlsxSheetPath(zipText, model.name))
+    const file = pathOf.get(model.name)
+    if (file === '' || !zip.has(file)) { skip('no-sheet'); continue }
+    const xml = xmlOf.has(file) ? xmlOf.get(file) : zipText(file)
+    const ref = colName(col) + String(row + 1)
+    const cell = findCellInSheetXml(xml, ref)
+    if (cell === null) { skip('no-cell'); continue }
+    if (/<(?:\w+:)?f\b/u.test(cell.body)) { skip('formula'); continue }
+    const styleIndex = cell.attrs.s !== undefined && /^\d+$/u.test(cell.attrs.s) ? Number(cell.attrs.s) : 0
+    const kind = kinds[styleIndex] || { text: false, date: false }
+    if (kind.date) { skip('date'); continue }
+    const current = model.rows[row] !== undefined && model.rows[row][col] !== undefined ? model.rows[row][col] : ''
+    if (current === value) { skip('same'); continue }
+    const wasText = cell.attrs.t === 's' || cell.attrs.t === 'inlineStr' || cell.attrs.t === 'str'
+    const asText = wasText || kind.text || !isCanonicalNumber(value)
+    const style = cell.attrs.s === undefined ? '' : ' s="' + cell.attrs.s + '"'
+    const escaped = value.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
+    const next = asText
+      ? '<c r="' + ref + '"' + style + ' t="inlineStr"><is><t xml:space="preserve">' + escaped + '</t></is></c>'
+      : '<c r="' + ref + '"' + style + '><v>' + value + '</v></c>'
+    xmlOf.set(file, xml.slice(0, cell.index) + next + xml.slice(cell.index + cell.length))
+    seen.add(key)
+    written.push({ id, sheet: model.name, row, col, value, as: asText ? 'text' : 'number' })
+  }
+  if (written.length === 0) return { ok: true, buffer: null, written, skipped }
+  const replace = new Map()
+  for (const [file, xml] of xmlOf) replace.set(file, Buffer.from(xml, 'utf8'))
+  const out = zipPack(buf, replace)
+  let after = null
+  try {
+    after = parseXlsx(out, TABLE_MAX_ROWS, TABLE_MAX_COLS)
+  } catch (error) {
+    return { ok: false, buffer: null, written: [], skipped, reason: 'write-check-failed', detail: 'unreadable' }
+  }
+  const detail = verifyXlsxExport(before, after, written)
+  if (detail !== '') return { ok: false, buffer: null, written: [], skipped, reason: 'write-check-failed', detail }
+  return { ok: true, buffer: out, written, skipped }
+}
+
+/**
+ * `POST /annotate-file/export-xlsx`：读会话里的 xlsx（只读），按 edits 改出新字节，base64 回给客户端。
+ * @returns {Promise<{status: number, body: object}>}
+ */
+async function exportSessionXlsx(root, sessionId, rawPath, edits) {
+  const resolved = resolveSessionFile(root, sessionId, rawPath)
+  if (resolved.ok !== true) return { status: resolved.status, body: { ok: false, reason: resolved.reason } }
+  if (fileKindOf(resolved.name) !== 'xlsx') return { status: 415, body: { ok: false, reason: 'not-xlsx' } }
+  if (!Array.isArray(edits)) return { status: 400, body: { ok: false, reason: 'no-edits' } }
+  if (edits.length > XLSX_EXPORT_MAX_EDITS) return { status: 400, body: { ok: false, reason: 'too-many' } }
+  let buf = null
+  try {
+    buf = await fs.readFile(resolved.full)
+  } catch (error) {
+    return { status: 404, body: { ok: false, reason: 'missing' } }
+  }
+  let out = null
+  try {
+    out = buildEditedXlsx(buf, edits)
+  } catch (error) {
+    return { status: 422, body: { ok: false, reason: 'parse-failed', message: error instanceof Error ? error.message : String(error) } }
+  }
+  if (out.ok !== true) return { status: 500, body: { ok: false, reason: out.reason, detail: out.detail, skipped: out.skipped } }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      written: out.written,
+      skipped: out.skipped,
+      data: out.buffer === null ? '' : out.buffer.toString('base64'),
+    },
+  }
+}
+
 
 function registerFileRoute(ctx, config) {
   ctx.inject(['webServer'], (webCtx) => {
@@ -1286,6 +1488,13 @@ function registerFileRoute(ctx, config) {
             const out = await writeSessionCell(
               root, body.sid || '', body.path || '', body.sheet, Number(body.row), Number(body.col), body.value, body.mtime,
             )
+            sendJson(res, out.status, out.body)
+            return
+          }
+          /* 0.133：「改后.xlsx」—— 只读原文件，改好的字节回给客户端另存；这条路由从不写盘。 */
+          if (req.method === 'POST' && parsed.pathname === '/annotate-file/export-xlsx') {
+            const body = JSON.parse((await readBody(req)) || '{}')
+            const out = await exportSessionXlsx(root, body.sid || '', body.path || '', body.edits)
             sendJson(res, out.status, out.body)
             return
           }
