@@ -2552,66 +2552,6 @@ window.__ModuleLoader__.load({
       logLine(probeLine(PLUGIN_VERSION, found.length, background, chain))
     }
 
-    /* ------------------------------------------------ 0.130.2 · 临时诊断 [diag-mark]（查清「点正文高亮 / 角标不开线程卡」后整组删）
-       只记结构：点到哪个元素（标签 + class）、data-mark 有没有、这条批注在不在本会话列表、
-       docThread 设上没有、250ms 后线程卡在不在 DOM 里 / 在屏幕哪里 / 最近的「会改变 fixed 定位」的祖先是谁、
-       谁把它清掉的（三处清空点各报一次名字）。最多记 3 次点击，3 秒内的清空才记。不记正文。 */
-    function diagMark(text) {
-      try { logLine('[diag-mark] ' + String(text).slice(0, 400)) } catch (error) { /* 诊断失败不影响功能 */ }
-    }
-
-    /** 纯函数：一个元素 → `tag.cls1.cls2`（最多 3 个 class）。 */
-    function diagMarkTag(node) {
-      if (node === null || node === undefined || typeof node.tagName !== 'string') return '?'
-      const cls = String(typeof node.className === 'string' ? node.className : '').trim().split(/\s+/u).filter(Boolean).slice(0, 3).join('.')
-      return node.tagName.toLowerCase() + (cls === '' ? '' : '.' + cls)
-    }
-
-    /** 点击时调用：记一行「点到哪」，250ms 后再记一行「卡在不在、在哪」。最多 3 次。 */
-    function diagMarkClick(where, target, markId, sessionId) {
-      if (runtime.diagMarkLeft === undefined) runtime.diagMarkLeft = 3
-      if (runtime.diagMarkLeft <= 0) return
-      runtime.diagMarkLeft -= 1
-      runtime.diagMarkAt = Date.now()
-      const found = typeof markId === 'string' && markId !== '' && itemsOf(sessionId).some(entry => entry.id === markId)
-      diagMark('click via=' + where + ' on=' + diagMarkTag(target) + ' mark=' + String(markId || '-') + ' inList=' + String(found)
-        + ' sid=' + sessionTail(String(sessionId || '')) + ' v=' + PLUGIN_VERSION)
-      window.setTimeout(() => {
-        try {
-          const card = document.querySelector('.dsha-thread')
-          let rect = '-'
-          let fixedParent = '-'
-          if (card !== null) {
-            const r = card.getBoundingClientRect()
-            rect = [r.left, r.top, r.width, r.height].map(v => String(Math.round(v))).join(',')
-            /* 祖先里有 transform / filter / contain / will-change 时，position:fixed 是相对它定位的，可能被裁掉。 */
-            let node = card.parentElement
-            while (node !== null && node !== document.body) {
-              const cs = window.getComputedStyle(node)
-              if ((cs.transform && cs.transform !== 'none') || (cs.filter && cs.filter !== 'none')
-                || (cs.contain && cs.contain !== 'none') || (cs.willChange && /transform|filter/u.test(cs.willChange))) {
-                fixedParent = diagMarkTag(node) + '[' + ['transform', 'filter', 'contain'].filter(k => cs[k] && cs[k] !== 'none').join('/') + ']'
-                break
-              }
-              node = node.parentElement
-            }
-          }
-          diagMark('after250 docThread=' + (state.docThread === null || state.docThread === undefined ? 'null' : 'set:' + String(state.docThread.entryId || ''))
-            + ' cards=' + String(document.querySelectorAll('.dsha-thread').length) + ' rect=' + rect
-            + ' vw=' + String(window.innerWidth) + 'x' + String(window.innerHeight) + ' fixedParent=' + fixedParent)
-        } catch (error) {
-          diagMark('after250 error=' + String(error && error.message ? error.message : error).slice(0, 80))
-        }
-      }, 250)
-    }
-
-    /** 清空 docThread 的三处各报一次名字（只在最近一次点击后 3 秒内报，免得刷屏）。 */
-    function diagMarkClear(by) {
-      if (runtime.diagMarkAt === undefined || Date.now() - runtime.diagMarkAt > 3000) return
-      if (state.docThread === null || state.docThread === undefined) return
-      diagMark('clear by=' + by + ' after=' + String(Date.now() - runtime.diagMarkAt) + 'ms')
-    }
-
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
     function logLine(text) {
       try {
@@ -6054,7 +5994,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.130.2'
+    const PLUGIN_VERSION = '0.130.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -9540,7 +9480,7 @@ window.__ModuleLoader__.load({
                 at: Date.now(),
               },
               /* 重新划词就把上一张线程卡收起来 */
-              docThread: (diagMarkClear('mouseup-selection'), null),
+              docThread: null,
             })
           }, 0)
         }
@@ -9557,7 +9497,6 @@ window.__ModuleLoader__.load({
             if (target.closest('.dsha-thread') !== null) return
             if (target.closest('[data-mark]') !== null) return
           }
-          diagMarkClear('outside-pointerdown on=' + diagMarkTag(target instanceof Element ? target : null))
           commit({ docThread: null })
         }
         const timer = window.setTimeout(() => {
@@ -9824,8 +9763,6 @@ window.__ModuleLoader__.load({
               + ' · 点开看',
             onClick: (event) => {
               event.stopPropagation()
-              /* [diag-mark] 临时诊断（0.130.2）。查清后删。 */
-              diagMarkClick('badge', event.target, newest.id, sessionId)
               const rect = event.currentTarget.getBoundingClientRect()
               commit({
                 docThread: {
@@ -10738,8 +10675,6 @@ window.__ModuleLoader__.load({
             const span = target.closest('[data-mark]')
             if (span === null) return
             const id = span.getAttribute('data-mark')
-            /* [diag-mark] 临时诊断（0.130.2）：点到了带 data-mark 的东西才记（含 __pending__）。查清后删。 */
-            diagMarkClick('body', target, id, sessionId)
             if (id === null || id === '__pending__') return
             const rect = span.getBoundingClientRect()
             commit({
@@ -10905,7 +10840,7 @@ window.__ModuleLoader__.load({
             /* 0.128.2：结论写回只认面板上正在看的这份（看历史版时不给，写回本来就会拒绝）。 */
             doc: viewing === null ? doc : null,
             entryId: state.docThread.entryId,
-            onClose: () => { diagMarkClear('thread-onClose'); commit({ docThread: null }) },
+            onClose: () => commit({ docThread: null }),
             style: { left: String(state.docThread.x) + 'px', top: String(state.docThread.y) + 'px' },
           }),
       )
@@ -11200,8 +11135,6 @@ window.__ModuleLoader__.load({
         AnnotateSurfaceView: AnnotateSurface,
         /* 0.130.1 · ⑥ 探针 */
         probeDescribe, probeLine, isGreenish,
-        /* 0.130.2 · 临时诊断 */
-        diagMarkTag,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
