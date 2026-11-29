@@ -9950,6 +9950,383 @@ window.__ModuleLoader__.load({
       return Number.isFinite(w) && w > 0 && w < TOOLBAR_NARROW_PX
     }
 
+    /* ============ 0.138 · B10：文档面板的三段核心逻辑（从 DocPanel 的 effect 里搬出来，函数体原样） ============
+       ctx  = 这个面板实例自己的东西：{ sessionId, startedAt, bodyRef, setClasses, setProbe, setCandidate, alive, lastFoundText }
+              （Esc 那个只要 { bodyRef, wide }）；
+       deps = 会碰 DOM / 网络 / 全局状态的那些函数，不传就用 PANEL_DEPS（真的那套）。断言里传假的。 */
+    const PANEL_DEPS = {
+      scanDocBlocks, elementShown, putDoc, libCommit, commit, scheduleDocFile,
+      sendDocDiag, purgeMissingDocs, syncDocsFromDisk, restoreDocFromFile, refreshDocFile,
+      hasCellPick: () => document.querySelector('.dsha-cell-pick') !== null,
+      isElement: value => typeof Element === 'function' && value instanceof Element,
+    }
+
+    /** 扫聊天里的文档围栏：入库、建基线、采纳 / 更新当前文档。 */
+    function panelLoad(ctx, deps) {
+      const { sessionId, startedAt, bodyRef, setClasses, setProbe, setCandidate } = ctx
+      const { scanDocBlocks, elementShown, putDoc, libCommit, commit, scheduleDocFile } = deps === undefined || deps === null ? PANEL_DEPS : deps
+      if (ctx.alive !== true) return
+      /* 0.138 · A4d：先看自己看不看得见，再扫聊天（以前先扫再判，藏着的实例每拍白扫一遍聊天 DOM）。 */
+      const scan = elementShown(bodyRef.current) ? scanDocBlocks() : null
+      /* 0.136.5：**看不见的面板实例不许拿聊天区当自己的**。scanDocBlocks 扫的是屏幕上那一个聊天区（document 级的 [data-chat-flow]），
+         而 DSH 的侧栏会为去过的会话各留一个文档页签实例（藏起来、框是 0×0，但轮询照跑）。
+         藏着的那个（会话 B）扫到屏幕上会话 A 的聊天，就把 A 的 dsh-doc 记进 B 的文档库、按 sid=B 采纳，再落盘到 B 的目录——
+         这就是「同一份文档在三个会话目录里各有一份、字节相同」（2026-11-29 sha 实证）。
+         所以：正文框没尺寸（藏着）就整段跳过：不记基线、不入库、不采纳；等它真被切到前台、看得见了再扫。 */
+      if (scan === null) return
+      {
+        const foundNow = typeof scan.found === 'string' ? scan.found : ''
+        if (foundNow !== ctx.lastFoundText) {
+          ctx.lastFoundText = foundNow
+          if (foundNow !== '') scanState.streamingUntil = Date.now() + SCAN.STREAM_HOLD_MS
+        }
+      }
+      /* 这三个值只在「空状态」那一屏才会被渲染。正文有了还每拍 setState，
+         等于每拍整面板重渲染一次（生成期间正好每拍命中），纯浪费。 */
+      const docNow = docForSession(sessionId)
+      if (docNow === null || docNow === undefined
+        || (Array.isArray(docNow.blocks) && docNow.blocks.length === 0)) {
+        setClasses(previous => (previous.join('|') === scan.classes.join('|') ? previous : scan.classes))
+        setProbe(previous => (previous === scan.probe ? previous : scan.probe))
+        setCandidate(previous => (previous === scan.candidate ? previous : String(scan.candidate === undefined ? '' : scan.candidate)))
+      }
+      /* 0.113.2：第一次扫描时记下「本来就存在的聊天块」，它们算历史，不许被采纳成当前文档。 */
+      /* 0.138 · A1：建基线要先知道磁盘上有哪些文档（见 chatBaselineKeys），所以等第一次磁盘清单回来再建；
+         清单 3 秒还没回来（宿主不通）就按老规矩全算历史。基线没建好之前不采纳（下面有一道 return）。 */
+      try {
+        if (runtime.chatBaseline[sessionId] === undefined) {
+          const diskReady = runtime.diskKnown[sessionId] === true
+          if (diskReady || Date.now() - startedAt >= 3000) {
+            runtime.chatBaseline[sessionId] = chatBaselineKeys(scan.list, scan.foundKey,
+              diskReady && runtime.diskItems !== undefined ? runtime.diskItems[sessionId] : null)
+          }
+        }
+      } catch (error) { /* 忽略 */ }
+      /* 扫描到的每一份都进文档库（增量合并，只有真变了才写盘）。 */
+      const scanned = Array.isArray(scan.list) ? scan.list : []
+      if (scanned.length > 0) {
+        /* schema 3：只写本会话自己的桶。键撞了也只会撞到本会话自己的条目，
+           不可能再把别的会话的文档「改名」到这里（0.111 之前全局键 + 覆盖 sid 就是这样串的）。 */
+        const nextLibrary = { ...libOf(sessionId) }
+        let dirty = false
+        /* 只在本会话确实是当前会话、且切进来已满 900ms 时入库：切会话那一两拍 DOM 可能还是旧会话的。 */
+        /* 只按「挂载后 900ms」判断：切会话的瞬间聊天区 DOM 可能还是上一个会话的，先别入库。
+           以前还要求 runtime.lastSid === sessionId，而 lastSid 只有右键批注才更新，
+           于是从不右键的会话永远不入库（2026-11-27）。 */
+        const settled = Date.now() - startedAt >= 900
+        for (const entry of scanned) {
+          if (settled !== true) continue
+          const prev = nextLibrary[entry.key]
+          if (prev !== undefined && prev.text === entry.text && prev.title === entry.title) {
+            /* 内容没变：只补「可信」标记。 */
+            if (prev.trusted !== true) { nextLibrary[entry.key] = { ...prev, trusted: true }; dirty = true }
+            continue
+          }
+          nextLibrary[entry.key] = {
+            title: entry.title,
+            text: entry.text,
+            at: Date.now(),
+            sid: sessionId,
+            trusted: true,
+          }
+          dirty = true
+        }
+        if (dirty) libCommit(sessionId, nextLibrary)
+      }
+      /* 已经在看的这份如果还没入库（旧数据、块被折叠掉了），用存下来的原文补一条。 */
+      const active = docForSession(sessionId)
+      if (active !== null && typeof active.source === 'string' && active.source !== '') {
+        const activeKey = typeof active.key === 'string' && active.key !== '' ? active.key : 'saved'
+        const currentLibrary = libOf(sessionId)
+        /* 只给「确实属于本会话」的文档补条目；别的会话的不碰（tick 会先把它放下）。 */
+        if (docBelongsTo(active, sessionId) && currentLibrary[activeKey] === undefined) {
+          const raw = [active.source]
+            .concat((Array.isArray(active.appends) ? active.appends : []).map(part => part.src))
+            .join('\n\n')
+          const heading = /^#{1,6}\s*(.+)$/mu.exec(raw)
+          const firstLine = raw.split('\n').filter(line => line.trim() !== '')[0] || '未命名文档'
+          libCommit(sessionId, {
+            ...currentLibrary,
+            [activeKey]: {
+              title: (heading === null ? firstLine : heading[1]).replace(/[*`]/gu, '').trim().slice(0, 40),
+              text: raw,
+              at: Date.now(),
+              sid: sessionId,
+              /* 本会话聊天采纳 / 本地编辑 / 文件来的才算可信；其它来源先不显示在库列表里。 */
+              trusted: active.origin === 'chat' || active.local === true || String(activeKey).indexOf('file:') === 0,
+            },
+          }, undefined, true)
+        }
+      }
+      /* 正在本地编辑时不要覆盖用户的手改；其余时候跟聊天里的最新一版对齐。 */
+      if (scan.found === null || state.docEditing === true) return
+      /* 0.138 · A1：基线还没建好（在等磁盘清单）就先不采纳，下一拍再来。 */
+      if (runtime.chatBaseline[sessionId] === undefined) return
+      /* 0.138 · A2：拿「本会话自己的当前文档」来比。以前拿全局 state.doc——那是别的会话手改过的文档时，这里会直接 return，本会话的聊天文档就采纳不了。 */
+      const current = docForSession(sessionId)
+      /* 续写：只换末尾追加的那几段，正文和他已经批注过的段落一个字节都不动。 */
+      if (scan.mode === 'append' && current !== null && Array.isArray(current.blocks)) {
+        /* 续写要归属到它自己那份文档：别把 A 的续写贴到 B 身上（B 的在文档库里更新）。 */
+        const currentKey = typeof current.key === 'string' ? current.key : ''
+        if (currentKey !== '' && scan.foundKey !== '' && currentKey !== scan.foundKey) return
+        const limit = Number.isFinite(current.baseCount)
+          ? Math.max(0, Math.min(current.baseCount, current.blocks.length))
+          : current.blocks.length
+        const head = current.blocks.slice(0, limit)
+        const appends = Array.isArray(current.appends) ? current.appends.slice() : []
+        const last = appends[appends.length - 1]
+        let changed = true
+        if (last !== undefined && last.src === scan.found) {
+          changed = false
+        } else if (last !== undefined && last.src !== '' && scan.found.startsWith(last.src)) {
+          /* 同一段正在流式长出来：原地换掉，别叠成两份。 */
+          appends[appends.length - 1] = { src: scan.found }
+        } else {
+          appends.push({ src: scan.found })
+        }
+        if (!changed) return
+        const blocks = head.concat(...appends.map(part => parseMarkdownDoc(part.src)))
+        putDoc({
+          ...current,
+          key: typeof current.key === 'string' && current.key !== '' ? current.key : (scan.foundKey || 'saved'),
+          sid: typeof current.sid === 'string' ? current.sid : sessionId,
+          blocks,
+          baseCount: limit,
+          appends,
+          editedAt: Date.now(),
+        })
+        return
+      }
+      /* 扫不到 dsh-doc 块（滚远了 / 被折叠了）就到此为止：以前这里会拿 null 解析出一份空文档，
+         和「从文档库认领」互相覆盖，看起来就是文档框在闪。 */
+      if (typeof scan.found !== 'string' || scan.found === '') return
+      /* 本地改过就先不覆盖，等用户点「载入最新版」。 */
+      if (current !== null && current.local === true) return
+      if (current !== null && current.source === scan.found) {
+        /* 内容相同就到此为止。以前这里会把 sid 改写成当前会话（“聊天里摆着同一份，认领过来”），
+           那等于用“内容像”当归属证据 —— 别的会话的文档就这样被永久偷过来（2026-11-27 修）。
+           归属只认两件事：文件键的目录尾巴、本会话聊天里扫到并在库里的 trusted 标记。 */
+        /* 0.138 · A1：当前这份是「从库里采纳的快照」（origin library），而它正是聊天里这一块、这块又不算历史：
+           补成 chat 来源，它才会落盘。以前停在 library 来源，永远不写盘。连两拍内容一样才动（别把流式的半截落下去）。 */
+        const sameBlock = docBelongsTo(current, sessionId) && current.origin === 'library'
+          && String(current.key === undefined ? '' : current.key) === String(scan.foundKey || 'saved')
+        const baseKeys = runtime.chatBaseline[sessionId]
+        if (sameBlock !== true || baseKeys === undefined || baseKeys.has(current.key) || pickOf(sessionId) !== '') return
+        if (scan.found !== chatSeenText) {
+          chatSeenText = scan.found
+          chatSeenTicks = 0
+          return
+        }
+        chatSeenTicks += 1
+        const promoted = { ...current, origin: 'chat', title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) }
+        adoptedSetOf(sessionId).add(current.key)
+        docChatTouchedAt = Date.now()
+        commit({ doc: promoted })
+        runtime.docBySid[sessionId] = promoted
+        scheduleDocFile(promoted)
+        return
+      }
+      /* 流式生成期间内容每拍都在变：等它连续两拍不变才动，否则面板会一直闪（2026-11-26 的现场）。 */
+      const chatKey = scan.foundKey || 'saved'
+      if (scan.found !== chatSeenText) {
+        chatSeenText = scan.found
+        chatSeenTicks = 0
+        return
+      }
+      chatSeenTicks += 1
+      const baseline = runtime.chatBaseline[sessionId]
+      const historical = baseline !== undefined && typeof chatKey === 'string' && baseline.has(chatKey)
+      const action = chatDocAction(scan.found, chatSeenText, chatSeenTicks, chatKey, adoptedSetOf(sessionId), current, pickOf(sessionId), historical)
+      if (action === 'wait' || action === 'skip') return
+      const heading = /^#{1,6}\s*(.+)$/mu.exec(scan.found)
+      const plain = scan.found.split('\n').filter(line => line.trim() !== '')[0] || '未命名文档'
+      const fullBlocks = parseMarkdownDoc(scan.found)
+      docChatTouchedAt = Date.now()
+      docSwitchCount += 1
+      if (action === 'update') {
+        /* 同一块定稿/变长：就地更新内容，保留 key 与标题，不新建文档。 */
+        /* 0.138 · A1：从库里采纳来的那份没有 title，这里补上——落盘按它起文件名，缺了宿主只能拿正文首行猜。 */
+        putDoc({ ...current, blocks: fullBlocks, baseCount: fullBlocks.length, source: scan.found, editedAt: Date.now(), origin: 'chat',
+          title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) })
+        return
+      }
+      adoptedSetOf(sessionId).add(chatKey)
+      runtime.docWhy = 'chat-adopt'
+      putDoc({
+        id: 'main',
+        sid: sessionId,
+        origin: 'chat',
+        key: chatKey,
+        /* title 必须给：落盘按它起文件名，缺了就只能拿正文首行猜，同一份内容会被写成好几个文件。 */
+        title: (heading === null ? plain : heading[1]).replace(/[*`]/gu, '').trim().slice(0, 40),
+        blocks: fullBlocks,
+        baseCount: fullBlocks.length,
+        appends: [],
+        source: scan.found,
+        editedAt: Date.now(),
+      })
+    }
+
+    /* 聊天的 DOM 是虚拟列表：往上滚远了，dsh-doc 那个代码块就不在文档流里了，扫不到。
+       这时别让文档栏变成「还没有文档」—— 本会话在文档库里存着的那份就是它，拿出来接着用。 */
+    function panelAdoptFromLibrary(ctx, deps) {
+      const { sessionId } = ctx
+      const { putDoc } = deps === undefined || deps === null ? PANEL_DEPS : deps
+      /* schema 3：只看本会话的桶。下面两道过滤保留作双保险（桶里本来就只有本会话的键）。 */
+      const lib = libOf(sessionId)
+      /* 只认「属于本会话」的条目：file:<本会话尾巴>/... 或聊天键（不以 file: 开头）。
+         以前只按 entry.sid 过滤，而 sid 被双实例时期写串过，别的会话目录的文件也能混进来 →
+         面板在几份文档之间轮流跳（2026-11-27 日志实锤）。 */
+      const ownTail = 'file:' + sessionTail(sessionId) + '/'
+      const mine = Object.keys(lib)
+        .map(key => [key, lib[key]])
+        .filter(([key, entry]) => entry !== null && entry !== undefined
+          && entry.sid === sessionId && entry.trusted !== false && typeof entry.text === 'string' && entry.text !== '')
+        .filter(([key]) => String(key).indexOf('file:') !== 0 || String(key).indexOf(ownTail) === 0)
+        .sort((a, b) => Number(b[1].at === undefined ? 0 : b[1].at) - Number(a[1].at === undefined ? 0 : a[1].at))
+      /* 正在翻历史版就完全不插手（「选中的那份没了就回最新」由另一个 effect 负责，
+         这里再判一次会让刚点下的那份闪一下就没：两个地方都在改 docPick）。 */
+      const pick = pickOf(sessionId)
+      if (pick !== '') return
+      if (state.docEditing === true) return
+      if (mine.length === 0) return
+      /* 只补「真的空着」：以前用 sid 判 stale，sid 一对不上就每拍从库里挑「最新一份」，
+         而库里的 at 会被刷新 → 几份轮流当最新 → 面板每 300ms 跳一次
+         （2026-11-27 日志实锤：677 次切换来源都是 library）。 */
+      /* 0.122：这个面板已经有「自己的」当前文档了，就不再采纳。
+         两个会话的面板各看各的，谁也不去改全局 state.doc —— 这是不让日志刷屏、
+         也不让批注跟着乱挂的关键。 */
+      const own = runtime.docBySid[sessionId]
+      if (own !== undefined && own !== null && docBelongsTo(own, sessionId)) return
+      const currentDoc = state.doc
+      if (currentDoc !== null && currentDoc !== undefined) {
+        /* 别的会话正占着全局文档，不要去抢（否则两个面板互相覆盖）。 */
+        if (typeof currentDoc.sid === 'string' && currentDoc.sid !== '' && currentDoc.sid !== sessionId) return
+        if (currentDoc.sid === sessionId) return              /* 本会话已有文档：库不插手 */
+        const currentKey = String(currentDoc.key === undefined ? '' : currentDoc.key)
+        const mineKeys = new Set(mine.map(([k]) => k))
+        if (mineKeys.has(currentKey)) return                  /* 当前这份就是本会话库里的：库不插手 */
+      }
+      const [key, entry] = mine[0]
+      runtime.docWhy = 'library'
+      const blocks = parseMarkdownDoc(entry.text)
+      const libName = String(key).indexOf('file:') === 0 && String(key).indexOf('/', 5) > 0
+        ? String(key).slice(String(key).indexOf('/', 5) + 1)
+        : ''
+      putDoc({
+        id: 'main',
+        sid: sessionId,
+        key,
+        fileName: libName,
+        fileMtime: typeof entry.mtime === 'number' ? entry.mtime : 0,
+        blocks,
+        baseCount: blocks.length,
+        appends: [],
+        source: entry.text,
+        editedAt: Date.now(),
+        /* 从库采纳：shouldWriteDoc 的白名单不含它，绝不落盘。 */
+        origin: 'library',
+      })
+    }
+
+    /** 面板的一拍：藏着就不跑；否则 磁盘同步 → 扫聊天 → 从库里兜底 → 库对齐 → 文件刷新。 */
+    function panelTick(ctx, deps) {
+      const { sessionId, bodyRef } = ctx
+      const { elementShown, sendDocDiag, purgeMissingDocs, syncDocsFromDisk, restoreDocFromFile, refreshDocFile, putDoc, commit } = deps === undefined || deps === null ? PANEL_DEPS : deps
+      /* 0.138 · A4：**藏着的实例整拍不跑**。0.136.5 只挡了 load() 里那一段，其余照跑：每 4 秒打一次清单、
+         拿全局文档的文件名去问自己的目录、新文件来了清掉别的会话正在看的历史版……这些都是藏着的实例在改全局状态。
+         现在看不见就什么都不做；重新看得见的那一拍由 beat 立刻补扫（panelBeat 的 'resume'）。 */
+      if (!elementShown(bodyRef.current)) return
+      /* 0.112.9：**删掉这里原来的会话守卫**。它用 runtime.lastSid（只有用户右键批注过才会更新）
+         和当前会话比，不相等就直接返回 —— 结果在这个会话里没右键过时，整个文档轮询一次都不跑，
+         磁盘同步、库采纳、文件刷新全部停摆（2026-11-27 用户报「新写的文档永远不出现」的真凶）。
+         单实例现在由 docBelongsTo + 按会话分桶保证，不需要这层守卫。 */
+      runtime.docWhy = ''
+      /* 首次加载本会话文档前写两行诊断（每个会话一次，不带正文）。 */
+      sendDocDiag(sessionId)
+      /* 磁盘上已经不存在的文档，不要把本地库里的残影继续显示出来。 */
+      void purgeMissingDocs(sessionId)
+      /* 工具直接写盘的新文档：并进库；不是首次同步的话顺手切过去。 */
+      void syncDocsFromDisk(sessionId)
+      /* 面板里这份如果属于别的会话（按文件目录判），先放下：本会话的文档要么从聊天进来，
+         要么从文档库 / 磁盘恢复。否则就会出现「这个会话的文档在别的会话窗口里」。 */
+      if (state.doc !== null && state.doc !== undefined) {
+        /* 与渲染用同一个判据（docBelongsTo），不会出现「显示判 A、轮询判 B」。 */
+        const mine = docBelongsTo(state.doc, sessionId)
+        const other = state.doc !== null && typeof state.doc.sid === 'string' && state.doc.sid !== '' && state.doc.sid !== sessionId
+        /* 0.121.2：**别的会话的文档不在这里清空**。以前两个会话的面板同时开着时，
+           各自把对方的文档判成「不是我的」并清空，于是全局 state.doc 每秒被改几次（换文档日志刷屏）。
+           现在：属于别的会话就放着（那个面板自己用），只清「连 sid 都没有」的残留。 */
+        if (!mine && other !== true) commit({ doc: null, ...viewPatch(sessionId, null) })
+      }
+      panelLoad(ctx, deps)
+      panelAdoptFromLibrary(ctx, deps)
+      /* 通用护栏（0.113.6）：当前文档是「文件键」时，正文必须和库里那条一致。
+         不一致就按库里的重建 —— 修过库、换了文件、或者当初存错正文，都在这里对齐。
+         只处理 file: 键：聊天键在流式生成时正文会持续变，不能按库覆盖。 */
+      {
+        const cur = docForSession(sessionId)
+        const curKey = cur !== null && cur !== undefined && typeof cur.key === 'string' ? cur.key : ''
+        if (curKey.indexOf('file:') === 0 && cur.local !== true) {
+          const entry = libEntryOf(sessionId, curKey)
+          if (entry !== undefined && entry !== null && typeof entry.text === 'string'
+            && entry.text !== '' && entry.text !== cur.source) {
+            const freshBlocks = parseMarkdownDoc(entry.text)
+            runtime.docWhy = 'library-sync'
+            putDoc({
+              ...cur,
+              blocks: freshBlocks,
+              baseCount: freshBlocks.length,
+              source: entry.text,
+              title: entry.title || cur.title,
+              /* 0.138 · A3：正文换成库里那版，版本戳也要跟着换（库条目记着读它时的 mtime）。 */
+              fileMtime: typeof entry.mtime === 'number' && entry.mtime > 0 ? entry.mtime : cur.fileMtime,
+            })
+          }
+        }
+      }
+      /* 聊天里扫不到、库里也没有 → 最后才试磁盘上的文件（方案 B′）。 */
+      if (docForSession(sessionId) === null) restoreDocFromFile(sessionId)
+      else refreshDocFile(sessionId)
+    }
+
+    /** Esc 逐层关，一次只关一层（0.133.6）；只有看得见的实例处理（0.138 · A5）。 */
+    function panelEscape(event, ctx, deps) {
+      const { bodyRef, wide } = ctx
+      const { elementShown, commit, hasCellPick, isElement } = deps === undefined || deps === null ? PANEL_DEPS : deps
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      /* 0.138 · A5：只有看得见的那个实例处理。以前每个实例（含藏着的）都挂着这个监听，各关一层——去过几个会话，一次 Esc 就连关几层。 */
+      if (!elementShown(bodyRef.current)) return
+      if (hasCellPick()) return
+      if (state.surface !== null && state.surface !== undefined) return
+      if (state.docPending !== null && state.docPending !== undefined) return
+      const target = event.target
+      const inThread = isElement(target) && target.closest('.dsha-thread') !== null
+      if (isElement(target) && !inThread && target.closest('input, textarea, select, [contenteditable="true"]') !== null) return
+      /* 0.138 · A5：关掉一层就把这次按键吃掉（stopImmediatePropagation），别的监听不再接着关下一层。 */
+      const closeLayer = (patch) => {
+        try { event.stopImmediatePropagation() } catch (error) { /* 忽略 */ }
+        commit(patch)
+      }
+      if (state.docToolbar !== null && state.docToolbar !== undefined) {
+        closeLayer({ docToolbar: null })
+        return
+      }
+      if (state.docThread !== null && state.docThread !== undefined) {
+        closeLayer({ docThread: null })
+        return
+      }
+      if (state.docDrawer === true) {
+        closeLayer({ docDrawer: false })
+        return
+      }
+      if (state.docOpen === true || state.docDetached === true) {
+        closeLayer({ docOpen: false, docDetached: false })
+        return
+      }
+      if (wide && state.docWide === true) closeLayer({ docWide: false })
+    }
+
     function DocPanel(props) {
       const embedded = props !== null && props !== undefined && props.embedded === true
       const wide = props !== null && props !== undefined && props.wide === true
@@ -10305,39 +10682,7 @@ window.__ModuleLoader__.load({
          这个监听挂在 document 的捕获阶段，比里层自己的监听先跑，所以碰到里层还开着就直接让出，不抢着关外层。 */
       React.useEffect(() => {
         if (!open) return undefined
-        const onKey = (event) => {
-          if (event.key !== 'Escape' || event.defaultPrevented) return
-          /* 0.138 · A5：只有看得见的那个实例处理。以前每个实例（含藏着的）都挂着这个监听，各关一层——去过几个会话，一次 Esc 就连关几层。 */
-          if (!elementShown(bodyRef.current)) return
-          if (document.querySelector('.dsha-cell-pick') !== null) return
-          if (state.surface !== null && state.surface !== undefined) return
-          if (state.docPending !== null && state.docPending !== undefined) return
-          const target = event.target
-          const inThread = target instanceof Element && target.closest('.dsha-thread') !== null
-          if (target instanceof Element && !inThread && target.closest('input, textarea, select, [contenteditable="true"]') !== null) return
-          /* 0.138 · A5：关掉一层就把这次按键吃掉（stopImmediatePropagation），别的监听不再接着关下一层。 */
-          const closeLayer = (patch) => {
-            try { event.stopImmediatePropagation() } catch (error) { /* 忽略 */ }
-            commit(patch)
-          }
-          if (state.docToolbar !== null && state.docToolbar !== undefined) {
-            closeLayer({ docToolbar: null })
-            return
-          }
-          if (state.docThread !== null && state.docThread !== undefined) {
-            closeLayer({ docThread: null })
-            return
-          }
-          if (state.docDrawer === true) {
-            closeLayer({ docDrawer: false })
-            return
-          }
-          if (state.docOpen === true || state.docDetached === true) {
-            closeLayer({ docOpen: false, docDetached: false })
-            return
-          }
-          if (wide && state.docWide === true) closeLayer({ docWide: false })
-        }
+        const onKey = (event) => panelEscape(event, { bodyRef, wide })
         document.addEventListener('keydown', onKey, true)
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open, wide])
@@ -10383,326 +10728,11 @@ window.__ModuleLoader__.load({
         let alive = true
         /* 这个 effect 按 [open, sessionId] 重建：startedAt 就是「切进这个会话」的时刻。 */
         const startedAt = Date.now()
-        /* 流式判定（7.3）：上一拍扫到的正文；变了就认为还在生成，接下来 1.5s 内按 250ms 扫。 */
-        let lastFoundText = ''
-        const load = () => {
-          if (!alive) return
-          /* 0.138 · A4d：先看自己看不看得见，再扫聊天（以前先扫再判，藏着的实例每拍白扫一遍聊天 DOM）。 */
-          const scan = elementShown(bodyRef.current) ? scanDocBlocks() : null
-          /* 0.136.5：**看不见的面板实例不许拿聊天区当自己的**。scanDocBlocks 扫的是屏幕上那一个聊天区（document 级的 [data-chat-flow]），
-             而 DSH 的侧栏会为去过的会话各留一个文档页签实例（藏起来、框是 0×0，但轮询照跑）。
-             藏着的那个（会话 B）扫到屏幕上会话 A 的聊天，就把 A 的 dsh-doc 记进 B 的文档库、按 sid=B 采纳，再落盘到 B 的目录——
-             这就是「同一份文档在三个会话目录里各有一份、字节相同」（2026-11-29 sha 实证）。
-             所以：正文框没尺寸（藏着）就整段跳过：不记基线、不入库、不采纳；等它真被切到前台、看得见了再扫。 */
-          if (scan === null) return
-          {
-            const foundNow = typeof scan.found === 'string' ? scan.found : ''
-            if (foundNow !== lastFoundText) {
-              lastFoundText = foundNow
-              if (foundNow !== '') scanState.streamingUntil = Date.now() + SCAN.STREAM_HOLD_MS
-            }
-          }
-          /* 这三个值只在「空状态」那一屏才会被渲染。正文有了还每拍 setState，
-             等于每拍整面板重渲染一次（生成期间正好每拍命中），纯浪费。 */
-          const docNow = docForSession(sessionId)
-          if (docNow === null || docNow === undefined
-            || (Array.isArray(docNow.blocks) && docNow.blocks.length === 0)) {
-            setClasses(previous => (previous.join('|') === scan.classes.join('|') ? previous : scan.classes))
-            setProbe(previous => (previous === scan.probe ? previous : scan.probe))
-            setCandidate(previous => (previous === scan.candidate ? previous : String(scan.candidate === undefined ? '' : scan.candidate)))
-          }
-          /* 0.113.2：第一次扫描时记下「本来就存在的聊天块」，它们算历史，不许被采纳成当前文档。 */
-          /* 0.138 · A1：建基线要先知道磁盘上有哪些文档（见 chatBaselineKeys），所以等第一次磁盘清单回来再建；
-             清单 3 秒还没回来（宿主不通）就按老规矩全算历史。基线没建好之前不采纳（下面有一道 return）。 */
-          try {
-            if (runtime.chatBaseline[sessionId] === undefined) {
-              const diskReady = runtime.diskKnown[sessionId] === true
-              if (diskReady || Date.now() - startedAt >= 3000) {
-                runtime.chatBaseline[sessionId] = chatBaselineKeys(scan.list, scan.foundKey,
-                  diskReady && runtime.diskItems !== undefined ? runtime.diskItems[sessionId] : null)
-              }
-            }
-          } catch (error) { /* 忽略 */ }
-          /* 扫描到的每一份都进文档库（增量合并，只有真变了才写盘）。 */
-          const scanned = Array.isArray(scan.list) ? scan.list : []
-          if (scanned.length > 0) {
-            /* schema 3：只写本会话自己的桶。键撞了也只会撞到本会话自己的条目，
-               不可能再把别的会话的文档「改名」到这里（0.111 之前全局键 + 覆盖 sid 就是这样串的）。 */
-            const nextLibrary = { ...libOf(sessionId) }
-            let dirty = false
-            /* 只在本会话确实是当前会话、且切进来已满 900ms 时入库：切会话那一两拍 DOM 可能还是旧会话的。 */
-            /* 只按「挂载后 900ms」判断：切会话的瞬间聊天区 DOM 可能还是上一个会话的，先别入库。
-               以前还要求 runtime.lastSid === sessionId，而 lastSid 只有右键批注才更新，
-               于是从不右键的会话永远不入库（2026-11-27）。 */
-            const settled = Date.now() - startedAt >= 900
-            for (const entry of scanned) {
-              if (settled !== true) continue
-              const prev = nextLibrary[entry.key]
-              if (prev !== undefined && prev.text === entry.text && prev.title === entry.title) {
-                /* 内容没变：只补「可信」标记。 */
-                if (prev.trusted !== true) { nextLibrary[entry.key] = { ...prev, trusted: true }; dirty = true }
-                continue
-              }
-              nextLibrary[entry.key] = {
-                title: entry.title,
-                text: entry.text,
-                at: Date.now(),
-                sid: sessionId,
-                trusted: true,
-              }
-              dirty = true
-            }
-            if (dirty) libCommit(sessionId, nextLibrary)
-          }
-          /* 已经在看的这份如果还没入库（旧数据、块被折叠掉了），用存下来的原文补一条。 */
-          const active = docForSession(sessionId)
-          if (active !== null && typeof active.source === 'string' && active.source !== '') {
-            const activeKey = typeof active.key === 'string' && active.key !== '' ? active.key : 'saved'
-            const currentLibrary = libOf(sessionId)
-            /* 只给「确实属于本会话」的文档补条目；别的会话的不碰（tick 会先把它放下）。 */
-            if (docBelongsTo(active, sessionId) && currentLibrary[activeKey] === undefined) {
-              const raw = [active.source]
-                .concat((Array.isArray(active.appends) ? active.appends : []).map(part => part.src))
-                .join('\n\n')
-              const heading = /^#{1,6}\s*(.+)$/mu.exec(raw)
-              const firstLine = raw.split('\n').filter(line => line.trim() !== '')[0] || '未命名文档'
-              libCommit(sessionId, {
-                ...currentLibrary,
-                [activeKey]: {
-                  title: (heading === null ? firstLine : heading[1]).replace(/[*`]/gu, '').trim().slice(0, 40),
-                  text: raw,
-                  at: Date.now(),
-                  sid: sessionId,
-                  /* 本会话聊天采纳 / 本地编辑 / 文件来的才算可信；其它来源先不显示在库列表里。 */
-                  trusted: active.origin === 'chat' || active.local === true || String(activeKey).indexOf('file:') === 0,
-                },
-              }, undefined, true)
-            }
-          }
-          /* 正在本地编辑时不要覆盖用户的手改；其余时候跟聊天里的最新一版对齐。 */
-          if (scan.found === null || state.docEditing === true) return
-          /* 0.138 · A1：基线还没建好（在等磁盘清单）就先不采纳，下一拍再来。 */
-          if (runtime.chatBaseline[sessionId] === undefined) return
-          /* 0.138 · A2：拿「本会话自己的当前文档」来比。以前拿全局 state.doc——那是别的会话手改过的文档时，这里会直接 return，本会话的聊天文档就采纳不了。 */
-          const current = docForSession(sessionId)
-          /* 续写：只换末尾追加的那几段，正文和他已经批注过的段落一个字节都不动。 */
-          if (scan.mode === 'append' && current !== null && Array.isArray(current.blocks)) {
-            /* 续写要归属到它自己那份文档：别把 A 的续写贴到 B 身上（B 的在文档库里更新）。 */
-            const currentKey = typeof current.key === 'string' ? current.key : ''
-            if (currentKey !== '' && scan.foundKey !== '' && currentKey !== scan.foundKey) return
-            const limit = Number.isFinite(current.baseCount)
-              ? Math.max(0, Math.min(current.baseCount, current.blocks.length))
-              : current.blocks.length
-            const head = current.blocks.slice(0, limit)
-            const appends = Array.isArray(current.appends) ? current.appends.slice() : []
-            const last = appends[appends.length - 1]
-            let changed = true
-            if (last !== undefined && last.src === scan.found) {
-              changed = false
-            } else if (last !== undefined && last.src !== '' && scan.found.startsWith(last.src)) {
-              /* 同一段正在流式长出来：原地换掉，别叠成两份。 */
-              appends[appends.length - 1] = { src: scan.found }
-            } else {
-              appends.push({ src: scan.found })
-            }
-            if (!changed) return
-            const blocks = head.concat(...appends.map(part => parseMarkdownDoc(part.src)))
-            putDoc({
-              ...current,
-              key: typeof current.key === 'string' && current.key !== '' ? current.key : (scan.foundKey || 'saved'),
-              sid: typeof current.sid === 'string' ? current.sid : sessionId,
-              blocks,
-              baseCount: limit,
-              appends,
-              editedAt: Date.now(),
-            })
-            return
-          }
-          /* 扫不到 dsh-doc 块（滚远了 / 被折叠了）就到此为止：以前这里会拿 null 解析出一份空文档，
-             和「从文档库认领」互相覆盖，看起来就是文档框在闪。 */
-          if (typeof scan.found !== 'string' || scan.found === '') return
-          /* 本地改过就先不覆盖，等用户点「载入最新版」。 */
-          if (current !== null && current.local === true) return
-          if (current !== null && current.source === scan.found) {
-            /* 内容相同就到此为止。以前这里会把 sid 改写成当前会话（“聊天里摆着同一份，认领过来”），
-               那等于用“内容像”当归属证据 —— 别的会话的文档就这样被永久偷过来（2026-11-27 修）。
-               归属只认两件事：文件键的目录尾巴、本会话聊天里扫到并在库里的 trusted 标记。 */
-            /* 0.138 · A1：当前这份是「从库里采纳的快照」（origin library），而它正是聊天里这一块、这块又不算历史：
-               补成 chat 来源，它才会落盘。以前停在 library 来源，永远不写盘。连两拍内容一样才动（别把流式的半截落下去）。 */
-            const sameBlock = docBelongsTo(current, sessionId) && current.origin === 'library'
-              && String(current.key === undefined ? '' : current.key) === String(scan.foundKey || 'saved')
-            const baseKeys = runtime.chatBaseline[sessionId]
-            if (sameBlock !== true || baseKeys === undefined || baseKeys.has(current.key) || pickOf(sessionId) !== '') return
-            if (scan.found !== chatSeenText) {
-              chatSeenText = scan.found
-              chatSeenTicks = 0
-              return
-            }
-            chatSeenTicks += 1
-            const promoted = { ...current, origin: 'chat', title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) }
-            adoptedSetOf(sessionId).add(current.key)
-            docChatTouchedAt = Date.now()
-            commit({ doc: promoted })
-            runtime.docBySid[sessionId] = promoted
-            scheduleDocFile(promoted)
-            return
-          }
-          /* 流式生成期间内容每拍都在变：等它连续两拍不变才动，否则面板会一直闪（2026-11-26 的现场）。 */
-          const chatKey = scan.foundKey || 'saved'
-          if (scan.found !== chatSeenText) {
-            chatSeenText = scan.found
-            chatSeenTicks = 0
-            return
-          }
-          chatSeenTicks += 1
-          const baseline = runtime.chatBaseline[sessionId]
-          const historical = baseline !== undefined && typeof chatKey === 'string' && baseline.has(chatKey)
-          const action = chatDocAction(scan.found, chatSeenText, chatSeenTicks, chatKey, adoptedSetOf(sessionId), current, pickOf(sessionId), historical)
-          if (action === 'wait' || action === 'skip') return
-          const heading = /^#{1,6}\s*(.+)$/mu.exec(scan.found)
-          const plain = scan.found.split('\n').filter(line => line.trim() !== '')[0] || '未命名文档'
-          const fullBlocks = parseMarkdownDoc(scan.found)
-          docChatTouchedAt = Date.now()
-          docSwitchCount += 1
-          if (action === 'update') {
-            /* 同一块定稿/变长：就地更新内容，保留 key 与标题，不新建文档。 */
-            /* 0.138 · A1：从库里采纳来的那份没有 title，这里补上——落盘按它起文件名，缺了宿主只能拿正文首行猜。 */
-            putDoc({ ...current, blocks: fullBlocks, baseCount: fullBlocks.length, source: scan.found, editedAt: Date.now(), origin: 'chat',
-              title: typeof current.title === 'string' && current.title !== '' ? current.title : chatTitleOf(scan.found) })
-            return
-          }
-          adoptedSetOf(sessionId).add(chatKey)
-          runtime.docWhy = 'chat-adopt'
-          putDoc({
-            id: 'main',
-            sid: sessionId,
-            origin: 'chat',
-            key: chatKey,
-            /* title 必须给：落盘按它起文件名，缺了就只能拿正文首行猜，同一份内容会被写成好几个文件。 */
-            title: (heading === null ? plain : heading[1]).replace(/[*`]/gu, '').trim().slice(0, 40),
-            blocks: fullBlocks,
-            baseCount: fullBlocks.length,
-            appends: [],
-            source: scan.found,
-            editedAt: Date.now(),
-          })
-        }
-        /* 聊天的 DOM 是虚拟列表：往上滚远了，dsh-doc 那个代码块就不在文档流里了，扫不到。
-           这时别让文档栏变成「还没有文档」—— 本会话在文档库里存着的那份就是它，拿出来接着用。 */
-        const adoptFromLibrary = () => {
-          /* schema 3：只看本会话的桶。下面两道过滤保留作双保险（桶里本来就只有本会话的键）。 */
-          const lib = libOf(sessionId)
-          /* 只认「属于本会话」的条目：file:<本会话尾巴>/... 或聊天键（不以 file: 开头）。
-             以前只按 entry.sid 过滤，而 sid 被双实例时期写串过，别的会话目录的文件也能混进来 →
-             面板在几份文档之间轮流跳（2026-11-27 日志实锤）。 */
-          const ownTail = 'file:' + sessionTail(sessionId) + '/'
-          const mine = Object.keys(lib)
-            .map(key => [key, lib[key]])
-            .filter(([key, entry]) => entry !== null && entry !== undefined
-              && entry.sid === sessionId && entry.trusted !== false && typeof entry.text === 'string' && entry.text !== '')
-            .filter(([key]) => String(key).indexOf('file:') !== 0 || String(key).indexOf(ownTail) === 0)
-            .sort((a, b) => Number(b[1].at === undefined ? 0 : b[1].at) - Number(a[1].at === undefined ? 0 : a[1].at))
-          /* 正在翻历史版就完全不插手（「选中的那份没了就回最新」由另一个 effect 负责，
-             这里再判一次会让刚点下的那份闪一下就没：两个地方都在改 docPick）。 */
-          const pick = pickOf(sessionId)
-          if (pick !== '') return
-          if (state.docEditing === true) return
-          if (mine.length === 0) return
-          /* 只补「真的空着」：以前用 sid 判 stale，sid 一对不上就每拍从库里挑「最新一份」，
-             而库里的 at 会被刷新 → 几份轮流当最新 → 面板每 300ms 跳一次
-             （2026-11-27 日志实锤：677 次切换来源都是 library）。 */
-          /* 0.122：这个面板已经有「自己的」当前文档了，就不再采纳。
-             两个会话的面板各看各的，谁也不去改全局 state.doc —— 这是不让日志刷屏、
-             也不让批注跟着乱挂的关键。 */
-          const own = runtime.docBySid[sessionId]
-          if (own !== undefined && own !== null && docBelongsTo(own, sessionId)) return
-          const currentDoc = state.doc
-          if (currentDoc !== null && currentDoc !== undefined) {
-            /* 别的会话正占着全局文档，不要去抢（否则两个面板互相覆盖）。 */
-            if (typeof currentDoc.sid === 'string' && currentDoc.sid !== '' && currentDoc.sid !== sessionId) return
-            if (currentDoc.sid === sessionId) return              /* 本会话已有文档：库不插手 */
-            const currentKey = String(currentDoc.key === undefined ? '' : currentDoc.key)
-            const mineKeys = new Set(mine.map(([k]) => k))
-            if (mineKeys.has(currentKey)) return                  /* 当前这份就是本会话库里的：库不插手 */
-          }
-          const [key, entry] = mine[0]
-          runtime.docWhy = 'library'
-          const blocks = parseMarkdownDoc(entry.text)
-          const libName = String(key).indexOf('file:') === 0 && String(key).indexOf('/', 5) > 0
-            ? String(key).slice(String(key).indexOf('/', 5) + 1)
-            : ''
-          putDoc({
-            id: 'main',
-            sid: sessionId,
-            key,
-            fileName: libName,
-            fileMtime: typeof entry.mtime === 'number' ? entry.mtime : 0,
-            blocks,
-            baseCount: blocks.length,
-            appends: [],
-            source: entry.text,
-            editedAt: Date.now(),
-            /* 从库采纳：shouldWriteDoc 的白名单不含它，绝不落盘。 */
-            origin: 'library',
-          })
-        }
-        const tick = () => {
-          /* 0.138 · A4：**藏着的实例整拍不跑**。0.136.5 只挡了 load() 里那一段，其余照跑：每 4 秒打一次清单、
-             拿全局文档的文件名去问自己的目录、新文件来了清掉别的会话正在看的历史版……这些都是藏着的实例在改全局状态。
-             现在看不见就什么都不做；重新看得见的那一拍由 beat 立刻补扫（panelBeat 的 'resume'）。 */
-          if (!elementShown(bodyRef.current)) return
-          /* 0.112.9：**删掉这里原来的会话守卫**。它用 runtime.lastSid（只有用户右键批注过才会更新）
-             和当前会话比，不相等就直接返回 —— 结果在这个会话里没右键过时，整个文档轮询一次都不跑，
-             磁盘同步、库采纳、文件刷新全部停摆（2026-11-27 用户报「新写的文档永远不出现」的真凶）。
-             单实例现在由 docBelongsTo + 按会话分桶保证，不需要这层守卫。 */
-          runtime.docWhy = ''
-          /* 首次加载本会话文档前写两行诊断（每个会话一次，不带正文）。 */
-          sendDocDiag(sessionId)
-          /* 磁盘上已经不存在的文档，不要把本地库里的残影继续显示出来。 */
-          void purgeMissingDocs(sessionId)
-          /* 工具直接写盘的新文档：并进库；不是首次同步的话顺手切过去。 */
-          void syncDocsFromDisk(sessionId)
-          /* 面板里这份如果属于别的会话（按文件目录判），先放下：本会话的文档要么从聊天进来，
-             要么从文档库 / 磁盘恢复。否则就会出现「这个会话的文档在别的会话窗口里」。 */
-          if (state.doc !== null && state.doc !== undefined) {
-            /* 与渲染用同一个判据（docBelongsTo），不会出现「显示判 A、轮询判 B」。 */
-            const mine = docBelongsTo(state.doc, sessionId)
-            const other = state.doc !== null && typeof state.doc.sid === 'string' && state.doc.sid !== '' && state.doc.sid !== sessionId
-            /* 0.121.2：**别的会话的文档不在这里清空**。以前两个会话的面板同时开着时，
-               各自把对方的文档判成「不是我的」并清空，于是全局 state.doc 每秒被改几次（换文档日志刷屏）。
-               现在：属于别的会话就放着（那个面板自己用），只清「连 sid 都没有」的残留。 */
-            if (!mine && other !== true) commit({ doc: null, ...viewPatch(sessionId, null) })
-          }
-          load()
-          adoptFromLibrary()
-          /* 通用护栏（0.113.6）：当前文档是「文件键」时，正文必须和库里那条一致。
-             不一致就按库里的重建 —— 修过库、换了文件、或者当初存错正文，都在这里对齐。
-             只处理 file: 键：聊天键在流式生成时正文会持续变，不能按库覆盖。 */
-          {
-            const cur = docForSession(sessionId)
-            const curKey = cur !== null && cur !== undefined && typeof cur.key === 'string' ? cur.key : ''
-            if (curKey.indexOf('file:') === 0 && cur.local !== true) {
-              const entry = libEntryOf(sessionId, curKey)
-              if (entry !== undefined && entry !== null && typeof entry.text === 'string'
-                && entry.text !== '' && entry.text !== cur.source) {
-                const freshBlocks = parseMarkdownDoc(entry.text)
-                runtime.docWhy = 'library-sync'
-                putDoc({
-                  ...cur,
-                  blocks: freshBlocks,
-                  baseCount: freshBlocks.length,
-                  source: entry.text,
-                  title: entry.title || cur.title,
-                  /* 0.138 · A3：正文换成库里那版，版本戳也要跟着换（库条目记着读它时的 mtime）。 */
-                  fileMtime: typeof entry.mtime === 'number' && entry.mtime > 0 ? entry.mtime : cur.fileMtime,
-                })
-              }
-            }
-          }
-          /* 聊天里扫不到、库里也没有 → 最后才试磁盘上的文件（方案 B′）。 */
-          if (docForSession(sessionId) === null) restoreDocFromFile(sessionId)
-          else refreshDocFile(sessionId)
-        }
+        /* 流式判定（7.3）用的「上一拍扫到的正文」现在记在 panelCtx.lastFoundText 里。 */
+        /* 0.138 · B10：load / adoptFromLibrary / tick 的函数体搬到了组件外面（panelLoad / panelAdoptFromLibrary / panelTick），
+           依赖从参数进来——断言不用再从源码里按文字切，直接调真函数、塞假的依赖。这里只剩接线。 */
+        const panelCtx = { sessionId, startedAt, bodyRef, setClasses, setProbe, setCandidate, alive: true, lastFoundText: '' }
+        const tick = () => panelTick(panelCtx)
         if (runtime.settleLogged[sessionId] !== true) {
           runtime.settleLogged[sessionId] = true
           const cur = state.doc
@@ -10764,6 +10794,7 @@ window.__ModuleLoader__.load({
         window.addEventListener('focus', onFocus)
         return () => {
           alive = false
+          panelCtx.alive = false
           window.clearInterval(timer)
           window.removeEventListener('focus', onFocus)
         }
@@ -12818,7 +12849,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

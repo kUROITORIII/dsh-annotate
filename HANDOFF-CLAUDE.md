@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.138.0 进行中**（体检问题分四批修，一批一提交，DSH 会话逐批验；批次 1「数据安全」、批次 2「多实例与状态」、批次 3「配置与文案」、批次 4a「性能与体验」已提交）。替用户定的事记在 `docs/DECISIONS-0.138.md`。上一个发布的是 0.137.3（6466143）。 |
+| 版本 | **0.138.0，四批加 B10 都已提交，等 DSH 会话统一验收后发布**（体检 `.lab\audit-0.137.3.md` 查出的问题全部处理；替用户定的 38 件事在 `docs/DECISIONS-0.138.md`，等用户核对）。上一个发布的是 0.137.3（6466143）。 |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **1005/1005** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **1012/1012** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
@@ -32,6 +32,7 @@
 - **docSid 0.137.2 起才真的有值**：顶栏按钮的槽位是 `scope:'session'`，会话 id 在 `props.sessionId` 上（不是 `props.scope.sessionId`）。只有显示着的按钮才报，每秒复查。依赖它的三处（窗口模式面板跟随会话、回执配对、`shouldWriteDoc` 核对会话）0.112.2 起设计好、0.137.2 起才生效；以后这几处出怪事，先想到这一条。
 - **多实例是这一轮两个 bug 的同一个根子**：DSH 侧栏为去过的会话各留一个文档页签实例，它们都在看 document 级的东西，一个是聊天区（0.136.5 修），一个是 mouseup（0.136.6 修）。以后凡是在 document 上挂监听、或者读 document 级 DOM 的代码，都要先问一句：藏着的实例也会这么做吗？
 - **0.138 批次 2 之后的规矩**：藏着的实例整拍不跑（`tick` 开头判 `elementShown`，`beat` 用 `panelBeat` 决定 hidden / resume / steady）。「我的当前文档」一律用 `docForSession(sessionId)`，不要直接读 `state.doc`（它可能是别的会话的）。「正在看哪份历史版」用 `docViewOf(sid)` / `pickOf(sid)` / `viewPatch(sid, view)`，全局的 `docPick` / `docView` 已经不用了。**新写函数前先搜一下有没有重名**：同一个作用域里后定义的会悄悄顶掉先定义的（有断言守着）。
+- **0.138 · B10 之后**：面板的核心逻辑在组件外面——`panelLoad` / `panelAdoptFromLibrary` / `panelTick` / `panelEscape`，签名是 `(ctx, deps)`，`deps` 不传就用 `PANEL_DEPS`。改这几段时：新用到的「会碰 DOM / 网络 / 全局状态」的函数要加进 `PANEL_DEPS` 并从 `deps` 里解构；不要引用 `DocPanel` 里的名字（有断言守着）。测它们：要隔离场景就按函数名切出来配假的 `state`；要测接线就直接调 `t.panelTick(ctx, 假 deps)`。
 - **`reactionAction` 配置项**：0.137.0 加上了（send 默认 / insert，Ctrl+点击永远 insert；设置页只在宿主认得这个字段时显示、才写）。设置表单在 **DSH「插件」页 → annotate 这一行 → 「配置」**（槽位 `plugins.row.config`，键 `<包名>#annotate`），不在「设置 → 内置插件」的详情卡里，也不在面板「N 份 ▾ → 设置」里（那里只有行内代码灰底一行）。真机已确认：这一行在「文档停靠在右侧栏」之后、「划句表情」之前，默认不勾（= send）。聊天里的表情条 Ctrl+点击以前照样发送，0.137.0 一起修了。
 - **`fs.access` 预检**：0.138 批次 1 清完了。`exists()` 只认 ENOENT（别的错误往外抛）；导入、从其它会话导入、每日快照的拷贝都用 `COPYFILE_EXCL`。剩下的 `fs.access` 只在 `moveToTrash`（只认 ENOENT）、`snapshotDocs`（只认 ENOENT）和 `tidy` 路由（失败就不挪）里。以后新写「先查在不在、再写」的代码，一律用 EXCL / EEXIST，不再预检。
 - **反向验证的做法（0.138 起）**：`scratchpad\audit\mkrev138.cjs` 那种「毒值」写法——旧版没有的函数换成一个怎么调都不抛错、和谁都不相等的值，这样每条断言各自失败，能数出「旧版上失败几条」，而不是整组在第一条就抛错。
