@@ -3179,6 +3179,83 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /* ------------------------------------------------ 0.125 · A2：回复配对跨会话（切回即配） */
+
+    /** 切进一个「有已发送、未回复批注」的会话后，额外补扫的时刻（毫秒）。
+        配对要求连续两次读到同样的回复（防流式半句），所以至少两拍；1 秒内结束。 */
+    const PAIR_BURST_MS = [300, 650, 1000]
+
+    /**
+     * 纯函数：哪些会话还有「已发送、等回复」的批注（待补配对清单）。
+     * @param {Record<string, Array<{status?: string}>>} sessions state.sessions
+     * @returns {string[]}
+     */
+    function sessionsAwaitingReply(sessions) {
+      const out = []
+      if (sessions === null || sessions === undefined || typeof sessions !== 'object') return out
+      for (const [sid, list] of Object.entries(sessions)) {
+        if (sid === '' || Array.isArray(list) !== true) continue
+        if (list.some(entry => entry !== null && entry !== undefined && entry.status === 'sent')) out.push(sid)
+      }
+      return out
+    }
+
+    /**
+     * 纯函数：这一拍给哪些会话跑配对。
+     * 会话 id 只认两处来源：批注按钮 / 右键给的 active，顶栏按钮从页签 props 报上来的 docSid。
+     * 两者不同就都跑：每个会话的锚点（sentTail）只会出现在它自己的聊天流里，跑别人的会话只会空转，不会配错。
+     */
+    function pairTargets(active, docSid) {
+      const out = []
+      for (const sid of [docSid, active]) {
+        if (typeof sid !== 'string' || sid === '' || out.indexOf(sid) >= 0) continue
+        out.push(sid)
+      }
+      return out
+    }
+
+    /**
+     * 纯函数：要不要收下这次读到的回复。
+     * 流式期间回复每拍都在变长，所以默认要连续两次读到同一份；回合已经结束（settled）就一次即收。
+     */
+    function acceptReply(previousSignature, signature, settled) {
+      if (typeof signature !== 'string' || signature === '') return false
+      if (settled === true) return true
+      return previousSignature === signature
+    }
+
+    /** 回合尾巴的文字像不像「已经结束」（保守：认不出就当没结束，退回两次读）。 */
+    function turnTailSettled(text) {
+      const body = String(text === undefined || text === null ? '' : text)
+      if (/(运行中|思考中|深度求索中|生成中|正在)/u.test(body)) return false
+      return /(已完成|用时|耗时)/u.test(body)
+    }
+
+    /** 锚点之后、下一条用户消息之前，这一轮是不是已经收尾（有 turn-tail 且文字像结束）。 */
+    function turnEndedAfter(flow, anchor) {
+      if (flow === null || flow === undefined || anchor === null || anchor === undefined) return false
+      let boundary = null
+      try {
+        for (const holder of flow.querySelectorAll('[data-chat-flow-kind]')) {
+          const kind = String(holder.getAttribute('data-chat-flow-kind') || '')
+          if (USER_KINDS.indexOf(kind) < 0) continue
+          if (anchor.contains(holder)) continue
+          if ((anchor.compareDocumentPosition(holder) & 4) !== 4) continue
+          boundary = holder
+          break
+        }
+        for (const node of flow.querySelectorAll('[data-chat-flow-kind="turn-tail"]')) {
+          if (anchor.contains(node)) continue
+          if ((anchor.compareDocumentPosition(node) & 4) !== 4) continue
+          if (boundary !== null && (boundary.compareDocumentPosition(node) & 4) === 4) break
+          if (turnTailSettled(node.textContent)) return true
+        }
+      } catch (error) {
+        return false
+      }
+      return false
+    }
+
     function reconcileReplies(sessionId) {
       const flow0 = document.querySelector('[data-chat-flow]')
       if (flow0 !== null) adoptManuallySent(sessionId, flow0)
@@ -3275,10 +3352,11 @@ window.__ModuleLoader__.load({
           /* 条数对不上就不猜，保持蓝色 */
           continue
         }
-        /* 流式回复会一轮轮变长：同一批必须连续两轮读到一模一样的内容才收，避免把半句定成答案。 */
+        /* 流式回复会一轮轮变长：同一批必须连续两轮读到一模一样的内容才收，避免把半句定成答案。
+           0.125 · A2：这一轮已经收尾（turn-tail 写着已完成/用时）就不用再等第二轮，当拍收。 */
         const signature = pairs.map(pair => pair.entry.id + ':' + pair.text).join('|')
         const slotKey = (batchId === '' ? 'follow' : batchId) + '@' + String(pairs[0] === undefined ? '' : pairs[0].entry.id)
-        if (runtime.replySeen[slotKey] !== signature) {
+        if (acceptReply(runtime.replySeen[slotKey], signature, turnEndedAfter(flow, anchor)) !== true) {
           runtime.replySeen[slotKey] = signature
           continue
         }
@@ -5554,7 +5632,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.124.1'
+    const PLUGIN_VERSION = '0.125.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7203,22 +7281,44 @@ window.__ModuleLoader__.load({
       const store = useStore()
 
       const sessionId = store.active
+      /* 0.125 · A2：顶栏按钮从页签 props 报上来的当前会话。active 只在动过批注按钮/右键时才换，
+         切到别的会话不一定跟着变 —— 只看 active 的话，回到 A 时配对可能还在空跑 B。 */
+      const liveSid = typeof store.docSid === 'string' ? store.docSid : ''
       React.useEffect(() => {
-        if (sessionId === null) return undefined
+        if ((sessionId === null || sessionId === undefined || sessionId === '') && liveSid === '') return undefined
+        const targets = pairTargets(sessionId, liveSid)
+        const reconcileAll = () => {
+          for (const sid of targets) {
+            try {
+              reconcileReplies(sid)
+            } catch (error) {
+              /* 下一轮再试 */
+            }
+          }
+        }
+        /* 切进来的会话在「待补配对清单」里：1 秒内补扫三拍，不等 1.5 秒的定时器
+           （第一拍时聊天流可能还没挂上；配对要连续两次读到同一份回复，所以至少要两拍）。 */
+        const awaiting = sessionsAwaitingReply(state.sessions)
+        const burst = targets.some(sid => awaiting.indexOf(sid) >= 0)
+          ? PAIR_BURST_MS.map(ms => window.setTimeout(reconcileAll, ms))
+          : []
+        if (burst.length > 0) logLine('配对补扫 [' + targets.map(sid => sessionTail(sid)).join(',') + '] 待回复会话 ' + String(awaiting.length) + ' 个')
         let dirty = true
         const markDirty = () => { dirty = true }
         /* 0.113：和文档扫描共用一个聊天流观察器（chatWatch），宿主换掉 [data-chat-flow] 时会自动重挂。 */
         const offChat = onChatMutation(markDirty)
+        const hasActive = typeof sessionId === 'string' && sessionId !== ''
         const tick = () => {
           ensureChatWatch()
-          runtime.lastSid = sessionId
+          /* 这两处保持 0.124 的行为：只认 active（active 为空时以前整段不跑，现在也不跑）。 */
+          if (hasActive) runtime.lastSid = sessionId
           /* 折叠不依赖脏标记：React 重渲染会把属性冲掉，干脆每拍都补一次。 */
           try {
             foldDocBlocks()
           } catch (error) {
             /* 忽略 */
           }
-          if (dirty === true) {
+          if (dirty === true && hasActive) {
             dirty = false
             try {
               maybeOpenDocTab(sessionId)
@@ -7228,11 +7328,7 @@ window.__ModuleLoader__.load({
           }
           /* 回执配对别跟脏标记绑死：聊天流的节点被换掉、或者锚点那一拍刚好没有变化，
              都会让批注「一直蓝着不收绿」。它自己会先判有没有待回复的批注，空跑很便宜。 */
-          try {
-            reconcileReplies(sessionId)
-          } catch (error) {
-            /* 下一轮再试 */
-          }
+          reconcileAll()
         }
         tick()
         const timer = window.setInterval(tick, 1500)
@@ -7253,8 +7349,9 @@ window.__ModuleLoader__.load({
           window.clearInterval(heartbeat)
           document.removeEventListener('click', onClick, true)
           offChat()
+          for (const timer of burst) window.clearTimeout(timer)
         }
-      }, [sessionId])
+      }, [sessionId, liveSid])
       return null
     }
 
@@ -10479,6 +10576,8 @@ window.__ModuleLoader__.load({
         TableView, WorkbookView,
         /* 0.124 · A3：失败回合标红的判据与文案 */
         failureAfter, failureNote, failedSent, resendAnnotation,
+        /* 0.125 · A2 */
+        sessionsAwaitingReply, pairTargets, acceptReply, turnTailSettled, pairBurstMs: PAIR_BURST_MS,
         libOf: (sid) => libOf(sid),
         stateOf: () => state,
       },
