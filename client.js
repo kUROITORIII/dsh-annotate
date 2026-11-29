@@ -6337,7 +6337,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.0'
+    const PLUGIN_VERSION = '0.133.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8398,6 +8398,30 @@ window.__ModuleLoader__.load({
       const [picker, setPicker] = React.useState(null)
       const [notice, setNotice] = React.useState('')
       const [saving, setSaving] = React.useState('')
+      /* 0.133.1：候选值浮层点外面 / 按 Esc 就关（以前只有选中一个值才关，想关只能点一项，会把值改掉）。
+         点另一个状态格不算「外面」：那格自己的 onClick 会换成新浮层。浮层里输入框的 Esc 留给输入框（退回列表）。 */
+      const pickerOpen = picker !== null
+      React.useEffect(() => {
+        if (!pickerOpen) return undefined
+        const onDown = (event) => {
+          const target = event.target
+          if (target instanceof Element
+            && (target.closest('.dsha-cell-pick') !== null || target.closest('td[data-pickable="1"]') !== null)) return
+          setPicker(null)
+        }
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          const target = event.target
+          if (target instanceof Element && target.closest('.dsha-cell-pick input') !== null) return
+          setPicker(null)
+        }
+        document.addEventListener('pointerdown', onDown, true)
+        document.addEventListener('keydown', onKey, true)
+        return () => {
+          document.removeEventListener('pointerdown', onDown, true)
+          document.removeEventListener('keydown', onKey, true)
+        }
+      }, [pickerOpen])
       const fileNameOfDoc = () => (doc !== null && doc !== undefined && typeof doc.fileName === 'string' ? doc.fileName : '')
       /* 列名像「状态」时给下拉，省得手打；否则自由输入。 */
       /** 状态值 → 色调（关键词优先；没见过的值按顺序取色，保证同值同色）。 */
@@ -8419,10 +8443,13 @@ window.__ModuleLoader__.load({
         const head = Array.isArray(rows[0]) && rows[0][c] !== undefined ? String(rows[0][c]) : ''
         if (/状态|完成|进度|status/iu.test(head) !== true) return null
         const seen = new Set()
-        for (const line of rows) {
+        /* 0.133.1：从第 2 行收（第 1 行是列名）；值和列名一样的也不收——以前列名「状态」混进选项、还排第一，
+           想关浮层随手一点就把格子改成了「状态」（2026-11-29 实测写坏 D3）。 */
+        rows.forEach((line, index) => {
+          if (index === 0) return
           const one = Array.isArray(line) && line[c] !== undefined && line[c] !== null ? String(line[c]).trim() : ''
-          if (one !== '') seen.add(one)
-        }
+          if (one !== '' && one !== head.trim()) seen.add(one)
+        })
         const options = [...seen]
         for (const extra of ['未开始', '进行中', '已完成', '已取消']) {
           if (options.includes(extra) !== true) options.push(extra)
@@ -8478,8 +8505,10 @@ window.__ModuleLoader__.load({
         if (base === null) return []
         const one = readOpts(c)
         const all = []
+        /* 本地自己加的值里也可能存进过列名（选中即记入 custom）：一并滤掉。 */
+        const head = Array.isArray(rows[0]) && rows[0][c] !== undefined ? String(rows[0][c]).trim() : ''
         for (const value of [...base, ...one.custom]) {
-          if (value === '' || one.hidden.includes(value)) continue
+          if (value === '' || value === head || one.hidden.includes(value)) continue
           if (all.includes(value) !== true) all.push(value)
         }
         return all.slice(0, 18)
@@ -8616,7 +8645,9 @@ window.__ModuleLoader__.load({
           className: span === undefined ? undefined : 'dsha-tv-merged',
           'data-pickable': statusCell ? '1' : undefined,
           'data-on': selected === key ? '1' : undefined,
-          'data-status': here === undefined ? undefined : marksStatus(here),
+          /* 0.133.1：状态格的颜色交给胶囊，批注状态只看右上角数字角标——以前整格铺一层「已回复」绿，
+             压在「进行中」蓝胶囊后面，看上去像值变了。别的格子照旧铺淡底。 */
+          'data-status': here === undefined || statusCell ? undefined : marksStatus(here),
           title: cellLabel(r, c) + (formula === '' ? '' : ' · ' + formula + '（显示的是缓存值）') + ' · 左键选中，右键写批注',
           /* 左键：状态列弹候选值（点一下换掉）；其它列只选中。右键开批注框，双击改值。 */
           onClick: (event) => {
