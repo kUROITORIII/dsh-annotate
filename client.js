@@ -2539,10 +2539,6 @@ window.__ModuleLoader__.load({
       if (current !== null && current !== undefined && current.local === true) return
       const blocks = parseMarkdownDoc(newest.text)
       runtime.docWhy = 'disk-new'
-      /* [diag-auto]：磁盘上来了新文档（插件自己的 doc 工具写的就走这里，不经过聊天扫描）。只记，不打开。下一版删。 */
-      diagAutoLine(['disk-new', 'sid=' + diagAutoSid(sessionId), 'active=' + diagAutoSid(state.active), 'docSid=' + diagAutoSid(state.docSid),
-        'autoDoc=' + (state.autoDoc === false ? '0' : '1'), 'alreadyOpened=' + (runtime.autoOpen[sessionId] === true ? '1' : '0'),
-        'firstSync=' + (firstSync === true ? '1' : '0'), 'docOpen=' + (state.docOpen === true ? '1' : '0')])
       /* 新文件来了就退出历史版，否则正文被 docPick 锁着不换。 */
       if (state.docPick !== '' || state.docView !== null) commit({ docPick: '', docView: null })
       putDoc({
@@ -4704,7 +4700,7 @@ window.__ModuleLoader__.load({
          顶栏按钮挂在每个会话头部，切会话必重渲染 —— 让它把当前会话报上来，页签按这个跟随。 */
       /* 0.137.2：会话 id 先看 props.sessionId。这个槽位是 scope:'session'，宿主把 sessionId 直接放在 props 上
          （DSH 自带的定时任务按钮就是这么读的）；以前只看 props.scope.sessionId，那是空的，于是 docSid 从来没被报上来过
-         （日志里一直是「取到sid=无」，[diag-auto] 里 docSid=-）。 */
+         （日志里一直是「取到sid=无」，docSid 一直是空的；0.137.2 真机确认 from=props）。 */
       const propSid = props !== null && props !== undefined && typeof props.sessionId === 'string' ? props.sessionId : ''
       const scopeSid = props !== null && props !== undefined && props.scope !== null && props.scope !== undefined
         && typeof props.scope.sessionId === 'string'
@@ -4723,16 +4719,12 @@ window.__ModuleLoader__.load({
             ? Object.keys(props.scope).join(',') : '-'
           logLine('文档探针 [按钮] props键=' + keys.join('|') + ' scope键=' + scope + ' 取到sid=' + (liveSid === '' ? '无' : sessionTail(liveSid)) + ' 来源=' + sidFrom)
         }
-        if (liveSid === '') {
-          diagAutoLine(['button', 'sid=-', 'from=none'])
-          return undefined
-        }
+        if (liveSid === '') return undefined
         /* 只有**正显示着**的那个会话头部的按钮才报（0.136.5 的教训：藏着的实例不许动全局状态）。
            切回一个早已挂着的会话时 effect 不会重跑，所以每秒再看一次自己是不是显示着。 */
         const report = () => {
           if (!elementShown(buttonRef.current)) return
           if (state.docSid === liveSid) return
-          diagAutoLine(['button', 'sid=' + diagAutoSid(liveSid), 'from=' + sidFrom])
           commit({ docSid: liveSid })
         }
         report()
@@ -6487,7 +6479,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.137.2'
+    const PLUGIN_VERSION = '0.137.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8540,65 +8532,15 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /**
-     * 0.137.1 · [diag-auto] 一次性诊断（只读、限额、下一版删）：自动打开文档走到了哪一步。
-     * 同一个会话、同一行内容只记一次（tick 每 1.5 秒一拍，流式输出时 dirty 会一直被置上）；总共最多 DIAG_AUTO_MAX 行。
-     */
-    const DIAG_AUTO_MAX = 40
-    function diagAutoLine(parts) {
-      try {
-        const line = '[diag-auto] ' + parts.join(' ')
-        const seen = runtime.diagAutoSeen === undefined ? (runtime.diagAutoSeen = {}) : runtime.diagAutoSeen
-        if (seen[line] === true) return
-        const count = typeof runtime.diagAutoCount === 'number' ? runtime.diagAutoCount : 0
-        if (count >= DIAG_AUTO_MAX) return
-        seen[line] = true
-        runtime.diagAutoCount = count + 1
-        logLine(line)
-      } catch (error) { /* 诊断失败不影响任何功能 */ }
-    }
-    /** [diag-auto]：found 只记有没有、长度和第一行标题（截 20 字），不记正文。 */
-    function diagAutoFound(found) {
-      if (typeof found !== 'string') return 'null'
-      const head = /^#{1,6}\s+(.+)$/mu.exec(found)
-      return 'len:' + String(found.length) + (head === null ? '' : ':' + head[1].trim().slice(0, 20).replace(/\s+/gu, '_'))
-    }
-    /** [diag-auto]：会话 id 只记尾 8 位（和日志里别处一样）。 */
-    function diagAutoSid(sessionId) {
-      return typeof sessionId === 'string' && sessionId !== '' ? sessionTail(sessionId) : '-'
-    }
-
     /** 这个会话里第一次出现对话文档时，自动把「文档」页签推出来（每个会话只做一次）。 */
-    function maybeOpenDocTab(sessionId, why) {
-      /* [diag-auto]：每次进来都记（去重 + 限额）；三个提前 return 各自带上走到哪一步。下一版删。 */
-      const wasOpened = runtime.autoOpen[sessionId] === true
-      const diag = (tail) => diagAutoLine(['sid=' + diagAutoSid(sessionId), 'docSid=' + diagAutoSid(state.docSid),
-        'autoDoc=' + (state.autoDoc === false ? '0' : '1'), 'alreadyOpened=' + (wasOpened ? '1' : '0'),
-        'dock=' + (state.dockDocTab === true ? '1' : '0'), 'tickDirty=' + (why === 'tick-dirty' ? '1' : '0'), ...tail])
+    function maybeOpenDocTab(sessionId) {
       if (sessionId === null || sessionId === '') return
-      if (state.autoDoc === false) {
-        diag(['found=-', 'opened=-', 'stop=autoDoc-off'])
-        return
-      }
-      if (runtime.autoOpen[sessionId] === true) {
-        diag(['found=-', 'opened=-', 'stop=already-opened'])
-        return
-      }
+      if (state.autoDoc === false) return
+      if (runtime.autoOpen[sessionId] === true) return
       const scan = scanDocBlocks()
-      if (scan === null || scan.found === null) {
-        diag(['found=null', 'opened=-', 'stop=no-doc-block'])
-        return
-      }
+      if (scan === null || scan.found === null) return
       runtime.autoOpen[sessionId] = true
-      let opened = ''
-      try {
-        opened = String(openDocTab())
-      } catch (error) {
-        opened = 'throw:' + String(error !== null && error !== undefined && error.name !== undefined ? error.name : error)
-        diag(['found=' + diagAutoFound(scan.found), 'opened=' + opened])
-        throw error
-      }
-      diag(['found=' + diagAutoFound(scan.found), 'opened=' + opened])
+      openDocTab()
     }
 
     /** 0.137.2 · 磁盘自动打开：多久对一次当前会话的文档清单。 */
@@ -8633,7 +8575,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 0.137.2 · 插件自己的 doc 工具写盘的文档，聊天里没有 dsh-doc 围栏，maybeOpenDocTab 扫不到（[diag-auto] 实测 found=null）。
+     * 0.137.2 · 插件自己的 doc 工具写盘的文档，聊天里没有 dsh-doc 围栏，maybeOpenDocTab 扫不到（0.137.1 的诊断实测 found=null）。
      * 这里在 ReplyBridge（全窗口只有一个，不是按会话的页签实例）里，每 4 秒对一次**当前显示的会话**（docSid）的文档清单，
      * 看着以后才出现的新 .md → 按 autoOpenDoc 自动打开一次，和聊天那条路共用 runtime.autoOpen（每个会话只开一次）。
      */
@@ -8666,16 +8608,13 @@ window.__ModuleLoader__.load({
           windowOpen: state.dockDocTab !== true && state.docOpen === true,
         })
         if (verdict === 'open' || verdict === 'panel-open') runtime.autoOpen[sessionId] = true
-        let opened = '-'
         if (verdict === 'open') {
           try {
-            opened = String(openDocTab())
+            openDocTab()
           } catch (error) {
-            opened = 'throw:' + String(error !== null && error !== undefined && error.name !== undefined ? error.name : error)
+            /* 开不出来就算了：已经记成开过，不会每 4 秒重试刷页签 */
           }
         }
-        /* [diag-auto]：下一版随诊断删。 */
-        diagAutoLine(['disk-watch', 'sid=' + diagAutoSid(sessionId), 'new=' + String(step.fresh.length), 'verdict=' + verdict, 'opened=' + opened])
       } finally {
         cur.busy = false
       }
@@ -8726,13 +8665,10 @@ window.__ModuleLoader__.load({
           if (dirty === true && hasActive) {
             dirty = false
             try {
-              maybeOpenDocTab(sessionId, 'tick-dirty')
+              maybeOpenDocTab(sessionId)
             } catch (error) {
               /* 下一轮再试 */
             }
-          } else if (dirty === true) {
-            /* [diag-auto]：聊天变了，但 active 是空的 —— maybeOpenDocTab 根本不会被调到。记一行，下一版删。 */
-            diagAutoLine(['stop=no-active', 'active=-', 'docSid=' + diagAutoSid(state.docSid), 'autoDoc=' + (state.autoDoc === false ? '0' : '1')])
           }
           /* 0.137.2：工具写盘的新文档也要能自动打开（只看当前显示的会话 docSid）。 */
           void autoOpenFromDisk(liveSid)
@@ -12433,7 +12369,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diagAutoFound, diskWatchStep, diskAutoOpenVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

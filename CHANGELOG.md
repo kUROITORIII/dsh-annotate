@@ -3,6 +3,15 @@
 只记**用户能感知的变化**与**改动原因**。版本号同 `package.json` / `PLUGIN_VERSION` / `docs/FORMAT.md`。
 
 > **升级须知**：`0.106.0`–`0.108.0` 存在文档面板「两份文档来回跳」（`state.doc` 被多个来源/多个面板实例互抢）。已由 `0.107.6`（库兜底不再抢）、`0.108.0`（单实例）、`0.109.0`（只认本会话目录 + 会话守卫）三处修完。挂着旧版的请 `git pull` 后重启。
+## 0.137.3 — 2026-11-30
+
+**删掉临时诊断 `[diag-auto]`**（0.137.1 加的，0.137.2 又加了 button / disk-watch 两种行）。0.137.2 真机已验收：`button sid=f2c31a09 from=props`，`docSid` 和会话对上；`disk-watch … verdict=open opened=true`，真开了；之后同一会话是 `stop=already-opened`，每会话一次。
+
+- 删掉的：`diagAutoLine` / `diagAutoFound` / `diagAutoSid` / `DIAG_AUTO_MAX`；`maybeOpenDocTab` 里的逐步记录（函数回到 0.137.0 原样）；tick 里 `stop=no-active` 那个分支；DocPanel 磁盘同步里的 `disk-new` 行；按钮和磁盘自动打开里的诊断行。
+- **留着的**（修复本体）：ReplyBridge 每 4 秒对当前会话文档清单、`runtime.autoOpen` 每会话一次、`state.autoDoc` 合成值、按钮改读 `props.sessionId` + `elementShown` 门 + 每秒复查。按钮探针（记全部 props 键名和来源）是既有能力，也留着。
+- 磁盘自动打开时开页签抛错：不往外抛，记成开过，不每 4 秒重试（以前这个结果只写进诊断行）。
+- 断言 901 → **897**：诊断相关的 9 条改成「删干净」3 条 + 探针留着 1 条，另加「开页签抛错不重试」1 条。拿 0.137.2 跑：「删干净」3 条失败，0.137.2 组在旧版的诊断调用上抛错。只改 `client.js`，热重载即生效。
+
 ## 0.137.2 — 2026-11-30
 
 **修：开了 autoOpenDoc，AI 用插件自己的 doc 工具写出的文档不会自动打开。** 只改 `client.js`，热重载即生效。
