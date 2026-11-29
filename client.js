@@ -2676,43 +2676,6 @@ window.__ModuleLoader__.load({
       logLine(probeLine(PLUGIN_VERSION + (fallback ? ' fallback=1' : ''), found.length, background, chain))
     }
 
-    /* ------------------------------------------------ 0.132.0 · 临时诊断 [diag-panel]（查清「左侧面板半透明」后整组删） */
-
-    /** 纯函数：元素 → `tag.cls1.cls2`（最多 3 个 class，每个截 28 字）。 */
-    function diagPanelTag(node) {
-      if (node === null || node === undefined || typeof node.tagName !== 'string') return '?'
-      const cls = String(typeof node.className === 'string' ? node.className : '').trim().split(/\s+/u)
-        .filter(Boolean).slice(0, 3).map(one => one.slice(0, 28)).join('.')
-      return node.tagName.toLowerCase() + (cls === '' ? '' : '.' + cls)
-    }
-
-    /** 面板打开后记一行：背景色、第一个 opacity ≠ 1 的祖先（含面板自己）、是否在拖动 / 缩放。最多 3 次。 */
-    function diagPanelOnce() {
-      try {
-        if (runtime.diagPanelLeft === undefined) runtime.diagPanelLeft = 3
-        if (runtime.diagPanelLeft <= 0) return
-        const panel = document.querySelector('.dsha-panel')
-        if (panel === null) return
-        runtime.diagPanelLeft -= 1
-        const bg = String(window.getComputedStyle(panel).backgroundColor || '')
-        let firstFaded = '-'
-        let node = panel
-        while (node !== null && node !== undefined && node !== document.documentElement) {
-          const opacity = Number(window.getComputedStyle(node).opacity)
-          if (Number.isFinite(opacity) && opacity < 0.999) {
-            firstFaded = diagPanelTag(node) + '@' + String(opacity)
-            break
-          }
-          node = node.parentElement
-        }
-        const root = document.documentElement
-        const dragging = root.getAttribute('data-dsha-dragging') === '1'
-        const resizing = root.getAttribute('data-dsha-resizing') === '1'
-        logLine(('[diag-panel] v=' + PLUGIN_VERSION + ' bg=' + bg + ' fadedAncestor=' + firstFaded
-          + ' dragging=' + String(dragging) + ' resizing=' + String(resizing)).slice(0, 400))
-      } catch (error) { /* 诊断失败不影响功能 */ }
-    }
-
     /** 往 ~/.dsh/annotate-client-debug.log 写一行（诊断用，失败静默）。 */
     function logLine(text) {
       try {
@@ -4723,13 +4686,6 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (state.ui === null) commit({ ui: defaultGeometry() }, true)
       }, [])
-      /* [diag-panel] 临时诊断（0.132.0）：查「左侧批注面板看起来半透明、能透出后面的正文」。查清后整组删。
-         面板每次打开记一行（最多 3 次）：面板计算后的背景色、往上第一个 opacity ≠ 1 的祖先、当时是否在拖动 / 缩放。只记结构，不记正文。 */
-      React.useEffect(() => {
-        if (store.open !== true) return undefined
-        const timer = window.setTimeout(() => { diagPanelOnce() }, 300)
-        return () => window.clearTimeout(timer)
-      }, [store.open])
       if (store.open !== true || store.active === null) return null
 
       const sessionId = store.active
@@ -6162,7 +6118,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.132.0'
+    const PLUGIN_VERSION = '0.132.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -11352,7 +11308,7 @@ window.__ModuleLoader__.load({
         /* 0.131 · UI ⑥ */
         idecOverrideCss, idecOverrideWanted, installIdecOverride,
         /* 0.132 */
-        resolveIdecGray, applyPluginConfig, diagPanelTag, AnnotateSettings,
+        resolveIdecGray, applyPluginConfig, AnnotateSettings,
         /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
         DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
