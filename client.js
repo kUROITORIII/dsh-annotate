@@ -3007,11 +3007,18 @@ window.__ModuleLoader__.load({
         /* 批注挂在哪一份文档上：看历史版时写它的 key 和标题，正文里只在那份上着色，发出去的也是那份的名字。 */
         const pickKey = typeof state.docPick === 'string' ? state.docPick : ''
         const library = libOf(sessionId)
-        if (pickKey !== '' && library[pickKey] !== undefined) {
+        /* 0.128.1：面板把「屏幕上正在看的那份」的 key 显式传进来（input.docKey）。
+           0.121.2 起每个会话的面板读自己那份（runtime.docBySid），全局 state.doc 可能是另一个会话的文档；
+           以前这里只认 state.doc.key，两个会话的面板同时开着时，批注存进去了却挂在别人的文档键上，
+           抽屉和计数按「我这份」过滤 → 看起来「预批注没存上」（2026-11-29 实测）。 */
+        const shownKey = typeof input.docKey === 'string' ? input.docKey : ''
+        if (pickKey !== '' && library[pickKey] !== undefined && (shownKey === '' || shownKey === pickKey)) {
           item.docKey = pickKey
           if (typeof library[pickKey].title === 'string' && library[pickKey].title !== '') {
             item.path = library[pickKey].title
           }
+        } else if (shownKey !== '') {
+          item.docKey = shownKey
         } else if (state.doc !== null && typeof state.doc.key === 'string' && state.doc.key !== '') {
           item.docKey = state.doc.key
         }
@@ -3849,6 +3856,8 @@ window.__ModuleLoader__.load({
             payload.startChar = target.startChar
             payload.endChar = target.endChar
             if (target.locator !== undefined && target.locator !== null) payload.locator = target.locator
+            /* 0.128.1：面板告诉我们屏幕上是哪一份，批注就挂在那一份上。 */
+            if (typeof target.docKey === 'string' && target.docKey !== '') payload.docKey = target.docKey
           } else {
             payload.absPath = target.absPath === undefined ? '' : target.absPath
             payload.lineStart = target.lineStart
@@ -5779,7 +5788,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.128.0'
+    const PLUGIN_VERSION = '0.128.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -7977,6 +7986,8 @@ window.__ModuleLoader__.load({
           endChar: quote.length,
           quote,
           locator: { kind: 'cell', sheet, row: r, col: c },
+          /* 0.128.1：单元格批注挂在这份表格文件上（doc 是面板传进来的、屏幕上这份）。 */
+          docKey: doc !== null && doc !== undefined && typeof doc.key === 'string' ? doc.key : '',
         }
         runtime.targetAt = Date.now()
         const spot = {
@@ -8400,6 +8411,10 @@ window.__ModuleLoader__.load({
          不再把每个按钮挤成一字一行。用 ResizeObserver 量宽度（不用 container query：
          它的 contain 会让工具栏变成独立层叠上下文，下拉可能被正文盖住）。 */
       const barRef = React.useRef(null)
+      /* 0.128.1：屏幕上正在看的那份文档（及其 key）。在下面 activeDocKey 算出来之后每次渲染写入；
+         右键 / 工具条 / 表态这些长寿命处理器从这里取，不读全局 state.doc（可能是别的会话的）。 */
+      const shownKeyRef = React.useRef('')
+      const shownDocRef = React.useRef(null)
       const [barNarrow, setBarNarrow] = React.useState(false)
       const [moreOpen, setMoreOpen] = React.useState(false)
       React.useEffect(() => {
@@ -9190,8 +9205,10 @@ window.__ModuleLoader__.load({
             startChar: located.start,
             endChar: located.end,
             quote: picked.text,
-            /* 0.115：txt / 代码文件写文件名 + 行号（md 文档这里是 null，什么都不加）。 */
-            ...(fileTargetExtra(state.doc, located.start, located.end) || {}),
+            /* 0.115：txt / 代码文件写文件名 + 行号（md 文档这里是 null，什么都不加）。
+               0.128.1：取屏幕上这份（shownDocRef），不读全局 state.doc。 */
+            ...(fileTargetExtra(shownDocRef.current, located.start, located.end) || {}),
+            docKey: shownKeyRef.current,
           }
           runtime.targetAt = Date.now()
           const spot = spotForMouse(event)
@@ -9313,7 +9330,8 @@ window.__ModuleLoader__.load({
           startChar: bar.startChar,
           endChar: bar.endChar,
           quote: bar.quote,
-          ...(fileTargetExtra(state.doc, bar.startChar, bar.endChar) || {}),
+          ...(fileTargetExtra(shownDocRef.current, bar.startChar, bar.endChar) || {}),
+          docKey: shownKeyRef.current,
         }
         runtime.targetAt = Date.now()
         try {
@@ -9346,7 +9364,8 @@ window.__ModuleLoader__.load({
           endChar: bar.endChar,
           quote: bar.quote,
           note: reaction.emoji + ' ' + reaction.meaning,
-          ...(fileTargetExtra(state.doc, bar.startChar, bar.endChar) || {}),
+          ...(fileTargetExtra(shownDocRef.current, bar.startChar, bar.endChar) || {}),
+          docKey: shownKeyRef.current,
         })
         try {
           const selection = window.getSelection()
@@ -9388,6 +9407,11 @@ window.__ModuleLoader__.load({
       const activeDocKey = viewing !== null
         ? viewing.key
         : (doc !== null && typeof doc.key === 'string' ? doc.key : '')
+      /* 0.128.1：右键 / 工具条 / 表态这几个处理器是在 effect 里注册的长寿命闭包，
+         直接读 activeDocKey / doc 会拿到旧值；全局 state.doc 又可能是别的会话的文档。
+         所以每次渲染把「屏幕上这份」写进 ref（ref 本身在组件顶部声明），处理器从 ref 取。 */
+      shownKeyRef.current = activeDocKey
+      shownDocRef.current = doc
       /* 当前文档里能找到这句原文吗（用于「批注记在旧文档键上」的兜底）。 */
       /* 这句原文在当前文档里出现几次：0 / 1 / 多次。短于 8 字的一律当 0（避免「一句话」这种误挂）。 */
       const quoteHits = (quote) => {
