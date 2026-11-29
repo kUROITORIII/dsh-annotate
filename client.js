@@ -1129,7 +1129,7 @@ window.__ModuleLoader__.load({
     const TARGET_TTL = 60000
 
     function emptyState() {
-      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true, idecGrayLocal: false }
+      return { schema: SCHEMA, batchSeq: 0, sessions: {}, open: false, active: null, undo: null, surface: null, debug: '', ui: null, collapsed: {}, docOpen: false, docPending: null, docToolbar: null, doc: null, docEditing: false, docThread: null, docThreadBox: null, docWide: false, docWideBox: null, docFloatBox: null, docDrawer: false, docDrawerW: 340, docPick: '', docView: null, docFont: 15, docFontLocal: false, docSid: '', docs: {}, docLibraryLegacy: null, docMigration: null, docDemote: true, docDemoted: 0, sentTail: '', sentTails: [], picked: {}, reanchorId: '', reanchorHint: '', autoDoc: true, autoDocLocal: false, hideDocBlocks: true, docSeen: '', onlyQueued: false, onlyLost: false, onlyDoc: false, keepReplyWindow: 4, docFind: '', docFindAt: 0, docFindOpen: false, reactions: '', wideRightClick: true, dockDocTab: false, docDetached: false, docNotice: '', idecGray: true, idecGrayLocal: false }
     }
 
     /** 聊天引文可以压空白；文件引文必须逐字保留换行，否则模型定位不到原文。 */
@@ -1495,6 +1495,7 @@ window.__ModuleLoader__.load({
         if (parsed.onlyLost === true || parsed.onlyLost === false) {
           base.onlyLost = parsed.onlyLost
         }
+        if (parsed.onlyDoc === true || parsed.onlyDoc === false) base.onlyDoc = parsed.onlyDoc
         if (parsed.onlyQueued === true || parsed.onlyQueued === false) {
           base.onlyQueued = parsed.onlyQueued
         }
@@ -1640,6 +1641,7 @@ window.__ModuleLoader__.load({
           docSeen: typeof state.docSeen === 'string' ? state.docSeen : '',
           onlyQueued: state.onlyQueued === true,
           onlyLost: state.onlyLost === true,
+          onlyDoc: state.onlyDoc === true,
           sentTails: state.sentTails,
           sentTail: state.sentTail,
         }), legacyJsonOf(state.docLibraryLegacy)))
@@ -2857,6 +2859,15 @@ window.__ModuleLoader__.load({
     function statusLabelOf(status) {
       const key = String(status === undefined || status === null ? '' : status)
       return Object.prototype.hasOwnProperty.call(STATUS_LABEL, key) ? STATUS_LABEL[key] : key
+    }
+
+    /** 0.133.5 · 「只看当前文档」：这条批注挂在这份文档上（ref.fileKey 或 docKey 任一对上）。主对话批注、key 为空都算不在。 */
+    function entryOnDoc(entry, docKey) {
+      if (entry === null || entry === undefined || entry.target !== 'doc') return false
+      if (typeof docKey !== 'string' || docKey === '') return false
+      const fileKey = entry.ref !== null && entry.ref !== undefined && typeof entry.ref.fileKey === 'string' ? entry.ref.fileKey : ''
+      const own = typeof entry.docKey === 'string' ? entry.docKey : ''
+      return fileKey === docKey || own === docKey
     }
 
     /** 这条批注是不是挂在这份文件的单元格上（先认 ref.fileKey，旧条目认 docKey）。 */
@@ -5192,19 +5203,26 @@ window.__ModuleLoader__.load({
         if (entry.target === 'file' && typeof entry.path === 'string' && entry.path !== '') return '🗂 ' + entry.path
         return '💬 主对话'
       }
+      const currentDoc = docForSession(sessionId)
+      const currentDocKey = currentDoc !== null && currentDoc !== undefined && typeof currentDoc.key === 'string' ? currentDoc.key : ''
       const grouped = []
       {
         const byKey = new Map()
         /* 「只看未发」/「只看失效」：只影响显示，不影响 list 本身（发送集合、计数都按 list 算）。 */
         const onlyQueued = state.onlyQueued === true
         const onlyLost = state.onlyLost === true
+        /* 0.133.5：「只看当前文档」——文档面板上正在看的那份（本会话的）；没有打开的文档时这个开关不起作用。 */
+        const onlyDoc = state.onlyDoc === true && currentDocKey !== ''
         const needle = query.trim().toLowerCase()
         list.forEach((entry, index) => {
           if (onlyQueued && entry.status !== 'queued') return
           if (onlyLost && lostNow(entry) !== true) return
-          /* 搜索：只过滤「显示」，list / pending / toSend 都不动（发送范围不跟搜索走）。 */
+          if (onlyDoc && entryOnDoc(entry, currentDocKey) !== true) return
+          /* 搜索：只过滤「显示」，list / pending / toSend 都不动（发送范围不跟搜索走）。
+             0.133.5：追问 / 回复的整段对话（thread）也搜。 */
           if (needle !== '') {
-            const hay = [entry.quote, entry.note, entry.reply, entry.path]
+            const talk = Array.isArray(entry.thread) ? entry.thread.map(msg => (msg !== null && msg !== undefined ? msg.text : '')) : []
+            const hay = [entry.quote, entry.note, entry.reply, entry.path, entry.suggested, ...talk]
               .filter(text => typeof text === 'string').join('\n').toLowerCase()
             if (hay.indexOf(needle) < 0) return
           }
@@ -5310,6 +5328,15 @@ window.__ModuleLoader__.load({
               title: '只显示原文被改掉、定位不到的批注',
               onClick: () => commit({ onlyLost: state.onlyLost !== true }, true),
             }, state.onlyLost === true ? '只看失效 ✓' : '只看失效'),
+          list.length === 0 || currentDocKey === ''
+            ? null
+            : h('button', {
+              type: 'button',
+              className: 'dsha-mini',
+              'data-on': state.onlyDoc === true ? '1' : '0',
+              title: '只显示挂在文档面板正在看的那份上的批注' + (currentDoc !== null && typeof currentDoc.title === 'string' && currentDoc.title !== '' ? '（' + currentDoc.title + '）' : ''),
+              onClick: () => commit({ onlyDoc: state.onlyDoc !== true }, true),
+            }, state.onlyDoc === true ? '当前文档 ✓' : '当前文档'),
           list.length === 0
             ? null
             : h('button', {
@@ -6381,7 +6408,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.133.4'
+    const PLUGIN_VERSION = '0.133.5'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -11661,7 +11688,7 @@ window.__ModuleLoader__.load({
         fileKindOfName, isFileDoc, fileDocOf, fileOpenNotice, docForStorage, fileDocBlocks, docFingerprint, fileTargetExtra,
         /* 0.116 · P2 */
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
-        cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict,
+        cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
