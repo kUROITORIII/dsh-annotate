@@ -455,6 +455,33 @@ window.__ModuleLoader__.load({
 .dsha-export-menu{position:absolute;top:100%;left:0;margin-top:4px;min-width:210px;padding:4px;border-radius:8px;z-index:6;
   background:var(--dsw-alias-bg-layer-2,#2a2a2e);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.25)}
 .dsha-export-menu button{display:block;width:100%;text-align:left;margin:2px 0}
+/* ---- 0.126 · UI ①：文档工具栏（只作用于 .dsha-doc-bar 里面，别的块不受影响） ----
+   规则：按钮一律不换行、不收缩；只有「N 份 + 文件名」那颗可以缩，文件名省略号截断。
+   高度 26 / 圆角 6 / 间距 2；悬停是中性底色（以前悬停变红，像要删东西）；选中态用 DSH 主题色。 */
+.dsha-doc-bar{gap:2px;min-height:40px;padding:6px 10px}
+.dsha-doc-bar .dsha-doc-bar-inner{gap:2px;min-width:0}
+.dsha-doc-bar .dsha-mini{height:26px;padding:0 8px;border-radius:6px;gap:4px;flex:none;white-space:nowrap;
+  font-size:12.5px;line-height:1;color:var(--dsw-alias-label-secondary);transition:background .12s ease,color .12s ease}
+.dsha-doc-bar .dsha-mini:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);
+  color:var(--dsw-alias-label-primary)}
+.dsha-doc-bar .dsha-mini:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 60%,transparent);outline-offset:1px}
+.dsha-doc-bar .dsha-mini:disabled{opacity:.45;cursor:default;background:transparent}
+.dsha-doc-bar .dsha-mini-on,.dsha-doc-bar .dsha-mini-on:hover{color:var(--dsw-alias-brand-primary);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
+.dsha-doc-bar .dsha-nav{flex:0 1 auto;min-width:0;gap:2px}
+.dsha-doc-bar .dsha-nav>.dsha-mini:first-child{flex:0 1 auto;min-width:0;max-width:100%;
+  color:var(--dsw-alias-label-primary);font-weight:500}
+.dsha-doc-bar .dsha-doc-count{color:var(--dsw-alias-label-secondary);font-weight:400}
+.dsha-doc-bar .dsha-doc-file{flex:0 1 auto;min-width:0;max-width:260px;height:auto;font-size:12px;opacity:1;
+  color:var(--dsw-alias-label-primary);font-family:inherit}
+.dsha-doc-bar .dsha-doc-caret{font-size:10px;opacity:.6}
+.dsha-tb-div{flex:none;width:1px;height:16px;margin:0 4px;background:var(--dsw-alias-border-l1)}
+.dsha-tb-sec{display:inline-flex;align-items:center;gap:2px;flex:none}
+.dsha-tb-more{position:relative;display:inline-flex;flex:none}
+.dsha-tb-menu{position:absolute;top:calc(100% + 6px);left:0;min-width:140px;padding:4px;border-radius:8px;z-index:6;
+  display:flex;flex-direction:column;gap:2px;background:var(--dsw-alias-bg-layer-2,#2a2a2e);
+  border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));box-shadow:0 12px 28px rgba(0,0,0,.28)}
+.dsha-doc-bar .dsha-tb-menu .dsha-mini{width:100%;justify-content:flex-start}
 
 .dsha-doc-span[data-status="queued"]{background:rgba(77,107,254,.20);
   box-shadow:inset 0 -2px 0 rgba(77,107,254,.75)}
@@ -5632,7 +5659,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.125.0'
+    const PLUGIN_VERSION = '0.126.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -8094,6 +8121,13 @@ window.__ModuleLoader__.load({
       return h(PlainFileView, { text: doc.fileText, kind: doc.fileKind, marks })
     }
 
+    /** 0.126 · UI ①：文档栏比这个窄，就把次要操作收进「⋯」（617px 的停靠页签刚好平铺得下）。 */
+    const TOOLBAR_NARROW_PX = 560
+    function toolbarIsNarrow(width) {
+      const w = Number(width)
+      return Number.isFinite(w) && w > 0 && w < TOOLBAR_NARROW_PX
+    }
+
     function DocPanel(props) {
       const embedded = props !== null && props !== undefined && props.embedded === true
       const wide = props !== null && props !== undefined && props.wide === true
@@ -8181,6 +8215,39 @@ window.__ModuleLoader__.load({
       const [extraFiles, setExtraFiles] = React.useState([])
       /* 0.116：表格文件的「导出」是个下拉（批注.csv / 改后.xlsx）；md 文档仍是一键复制。 */
       const [exportOpen, setExportOpen] = React.useState(false)
+      /* 0.126 · UI ①：工具栏窄了（< TOOLBAR_NARROW_PX）就把 A-/A+/放大/重生成 收进「⋯」，
+         不再把每个按钮挤成一字一行。用 ResizeObserver 量宽度（不用 container query：
+         它的 contain 会让工具栏变成独立层叠上下文，下拉可能被正文盖住）。 */
+      const barRef = React.useRef(null)
+      const [barNarrow, setBarNarrow] = React.useState(false)
+      const [moreOpen, setMoreOpen] = React.useState(false)
+      React.useEffect(() => {
+        if (!open) return undefined
+        const bar = barRef.current
+        if (bar === null || bar === undefined || typeof window.ResizeObserver !== 'function') return undefined
+        const measure = () => {
+          const narrow = toolbarIsNarrow(bar.clientWidth)
+          setBarNarrow(previous => (previous === narrow ? previous : narrow))
+        }
+        measure()
+        const observer = new window.ResizeObserver(measure)
+        observer.observe(bar)
+        return () => observer.disconnect()
+      }, [open])
+      /* 「⋯」菜单：点外面就关。 */
+      React.useEffect(() => {
+        if (moreOpen !== true) return undefined
+        const onDown = (event) => {
+          const target = event.target
+          if (target instanceof Element && target.closest('.dsha-tb-more') !== null) return
+          setMoreOpen(false)
+        }
+        const timer = window.setTimeout(() => document.addEventListener('pointerdown', onDown, true), 0)
+        return () => {
+          window.clearTimeout(timer)
+          document.removeEventListener('pointerdown', onDown, true)
+        }
+      }, [moreOpen])
       React.useEffect(() => {
         if (!open || typeof sessionId !== 'string' || sessionId === '') return undefined
         let alive = true
@@ -9687,6 +9754,8 @@ window.__ModuleLoader__.load({
           ),
         h('div', {
           className: 'dsha-doc-bar',
+          ref: barRef,
+          'data-narrow': barNarrow ? '1' : undefined,
         },
           h('div', { className: 'dsha-doc-bar-inner' },
           embedded
@@ -9951,25 +10020,65 @@ window.__ModuleLoader__.load({
                   'v' + PLUGIN_VERSION + ' · ' + String(blocks.length) + ' 段 · 字号 ' + String(fontSize)
                   + (debugTraceOn() !== true || docSwitchCount === 0 ? '' : ' · 切 ' + String(docSwitchCount))))
               : null),
-          /* 字号放在左边：右边缘是侧栏的拖拽热区，点了会被吞掉。 */
-          h('button', {
-            type: 'button',
-            className: 'dsha-mini',
-            title: '字小一点',
-            onClick: () => commit({ docFont: Math.max(12, fontSize - 1), docFontLocal: true }, true),
-          }, 'A-'),
-          h('button', {
-            type: 'button',
-            className: 'dsha-mini',
-            title: '字大一点',
-            onClick: () => commit({ docFont: Math.min(21, fontSize + 1), docFontLocal: true }, true),
-          }, 'A+'),
-          h('button', {
-            type: 'button',
-            className: 'dsha-mini',
-            title: '铺满窗口读，Esc 收起',
-            onClick: () => commit({ docWide: !wide }),
-          }, wide ? '收起' : '放大'),
+          /* 字号放在左边：右边缘是侧栏的拖拽热区，点了会被吞掉。
+             0.126 · UI ①：A-/A+/放大/重生成 是「次要操作」：宽的时候平铺，窄的时候收进「⋯」（同一份动作，两处渲染）。 */
+          (() => {
+            const secondary = [
+              { key: 'font-', label: 'A-', title: '字小一点', run: () => commit({ docFont: Math.max(12, fontSize - 1), docFontLocal: true }, true) },
+              { key: 'font+', label: 'A+', title: '字大一点', run: () => commit({ docFont: Math.min(21, fontSize + 1), docFontLocal: true }, true) },
+              { key: 'wide', label: wide ? '收起' : '放大', title: '铺满窗口读，Esc 收起', run: () => commit({ docWide: !wide }) },
+              viewing === null
+                ? {
+                  key: 'regen',
+                  label: '重生成',
+                  title: '把已定结论合成一份新文档（会替换正文）',
+                  run: () => {
+                    sendChatText([
+                      '请按已定批注更新文档：用 dsh-doc 围栏发一版整篇新文档。',
+                      '已经定下来的批注要落进正文，还没定的保持原样。',
+                    ].join(''))
+                  },
+                }
+                : null,
+            ].filter(item => item !== null)
+            return [
+              h('span', { key: 'tb-div-1', className: 'dsha-tb-div', 'aria-hidden': 'true' }),
+              barNarrow
+                ? h('div', { key: 'tb-more', className: 'dsha-tb-more' },
+                  h('button', {
+                    type: 'button',
+                    className: moreOpen ? 'dsha-mini dsha-mini-on' : 'dsha-mini',
+                    title: '更多：字号、放大、重生成',
+                    'aria-haspopup': 'menu',
+                    'aria-expanded': moreOpen ? 'true' : 'false',
+                    onClick: () => setMoreOpen(value => !value),
+                  }, '⋯'),
+                  moreOpen
+                    ? h('div', { className: 'dsha-tb-menu', role: 'menu' },
+                      secondary.map(item => h('button', {
+                        key: item.key,
+                        type: 'button',
+                        role: 'menuitem',
+                        className: 'dsha-mini',
+                        title: item.title,
+                        onClick: () => {
+                          item.run()
+                          /* 字号连点时菜单别关；其余点完就收。 */
+                          if (item.key !== 'font-' && item.key !== 'font+') setMoreOpen(false)
+                        },
+                      }, item.label)))
+                    : null)
+                : h('span', { key: 'tb-sec', className: 'dsha-tb-sec' },
+                  secondary.filter(item => item.key !== 'regen').map(item => h('button', {
+                    key: item.key,
+                    type: 'button',
+                    className: 'dsha-mini',
+                    title: item.title,
+                    onClick: item.run,
+                  }, item.label))),
+              h('span', { key: 'tb-div-2', className: 'dsha-tb-div', 'aria-hidden': 'true' }),
+            ]
+          })(),
           marksSorted.length > 0
             ? h('button', {
               type: 'button',
@@ -10056,7 +10165,8 @@ window.__ModuleLoader__.load({
               onClick: () => putDoc({ ...doc, local: false }),
             }, '载入新版')
             : null,
-          viewing === null
+          /* 重生成：宽的时候留在原位（最右一颗），窄的时候进「⋯」。 */
+          viewing === null && barNarrow !== true
             ? h('button', {
               type: 'button',
               className: 'dsha-mini',
@@ -10574,6 +10684,8 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
+        /* 0.126 · UI ① 冒烟：整块文档面板（工具栏在里面） */
+        DocPanel, toolbarIsNarrow, toolbarNarrowPx: TOOLBAR_NARROW_PX,
         /* 0.124 · A3：失败回合标红的判据与文案 */
         failureAfter, failureNote, failedSent, resendAnnotation,
         /* 0.125 · A2 */
