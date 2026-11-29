@@ -536,10 +536,17 @@ async function saveDocLocked(root, sessionId, title, text, fileName, tailHint, e
   return { dir, file: file + '.md', title: wanted, full, bakError: written.bakError, mtime }
 }
 
+/** 0.138 · B4：这次启动里已经做过的一次性活（搬旧文件、当天的快照），键是「做什么|根目录|会话尾巴[|日期]」。 */
+const DONE_ONCE = new Set()
+
 /** 旧版平铺文件（`<会话尾8位>-<哈希>.md`）搬进新结构；只在读的时候顺手做一次。
  *  0.137：搬完以后原件挪进 `<根>/_trash/<原名>`（重名加 -2、-3…，见 moveToTrash），不再 unlink。 */
 async function migrateLegacy(root, sessionId) {
   const tail = sessionTailOf(sessionId)
+  /* 0.138 · B4：每个会话每次启动只扫一次根目录。以前每次列清单（每 4 秒）都扫。 */
+  const onceKey = 'migrate|' + String(root) + '|' + tail
+  if (DONE_ONCE.has(onceKey)) return 0
+  DONE_ONCE.add(onceKey)
   let names = []
   try {
     names = await fs.readdir(root)
@@ -2019,47 +2026,74 @@ async function importSessionFile(root, sessionId, rawPath) {
  * 跳过同名文件；只在目标目录不存在该名字时复制。
  * @returns {Promise<{status: number, body: object}>}
  */
-async function rescueDocs(root, sessionId) {
+async function rescueDocs(root, sessionId, picks) {
+  /* 0.138 · B15：**只拷挑中的那几份**。以前不带参数就把所有别的会话目录里的 .md 全拷进来——
+     这正是「跨会话副本」的制造机。现在没有 picks 直接拒绝。 */
+  if (Array.isArray(picks) !== true || picks.length === 0) return { status: 400, body: { ok: false, reason: 'no-picks' } }
   const tail = sessionTailOf(sessionId)
   const dir = path.join(root, tail)
   await fs.mkdir(dir, { recursive: true })
+  const copied = []
+  const skipped = []
+  const failed = []
+  for (const pick of picks.slice(0, 200)) {
+    const folder = pick === null || pick === undefined ? '' : String(pick.folder === undefined ? '' : pick.folder)
+    const name = pick === null || pick === undefined ? '' : String(pick.file === undefined ? '' : pick.file)
+    /* 文件夹必须是另一个会话的目录名（不是本会话、不是 _trash / _backup），文件必须是合法的 .md 文件名。 */
+    const folderOk = /^[0-9A-Za-z-]{1,16}$/u.test(folder) && folder !== tail
+    if (folderOk !== true || name.endsWith('.md') !== true || fileNameOk(name.slice(0, -3)) !== true) {
+      failed.push(name)
+      continue
+    }
+    /* 0.138 · A16：COPYFILE_EXCL，本会话已有同名的就跳过（EEXIST），绝不覆盖；别的错误记成失败，不影响其它。 */
+    try {
+      await fs.copyFile(path.join(root, folder, name), path.join(dir, name), COPY_EXCL)
+      copied.push(name)
+    } catch (error) {
+      if (error !== null && error !== undefined && error.code === 'EEXIST') skipped.push(name)
+      else failed.push(name)
+    }
+  }
+  return { status: 200, body: { ok: true, sid: sessionId, copied: copied.length, skipped: skipped.length, failed: failed.length } }
+}
+
+/** 0.138 · B15：别的会话目录里有哪些 .md 可以导入（只列不拷）。exists = 本会话已经有同名的。最多 500 条，新的在前。 */
+async function rescueCandidates(root, sessionId) {
+  const tail = sessionTailOf(sessionId)
   let folders = []
   try {
     folders = await fs.readdir(root)
   } catch (error) {
-    return { status: 500, body: { ok: false, reason: 'read-root-failed' } }
+    return []
   }
-  const copied = []
-  const skipped = []
+  let mine = new Set()
+  try {
+    mine = new Set(await fs.readdir(path.join(root, tail)))
+  } catch (error) {
+    mine = new Set()
+  }
+  const out = []
   for (const folder of folders) {
     if (folder === tail || folder.startsWith('_')) continue
     const from = path.join(root, folder)
-    let stat = null
-    try {
-      stat = await fs.stat(from)
-    } catch (error) {
-      continue
-    }
-    if (stat.isDirectory() !== true) continue
     let names = []
     try {
+      if ((await fs.stat(from)).isDirectory() !== true) continue
       names = await fs.readdir(from)
     } catch (error) {
       continue
     }
     for (const name of names) {
       if (name.endsWith('.md') !== true) continue
-      const target = path.join(dir, name)
-      /* 0.138 · A16：COPYFILE_EXCL，本会话已有同名的就跳过（EEXIST），绝不覆盖；别的错误记成失败，不影响其它。 */
       try {
-        await fs.copyFile(path.join(from, name), target, COPY_EXCL)
-        copied.push(name)
-      } catch (error) {
-        if (error !== null && error !== undefined && error.code === 'EEXIST') skipped.push(name)
-      }
+        const stat = await fs.stat(path.join(from, name))
+        if (stat.isFile() !== true) continue
+        out.push({ folder, file: name, bytes: stat.size, mtime: stat.mtimeMs, exists: mine.has(name) })
+      } catch (error) { /* 这一份读不到就跳过 */ }
     }
   }
-  return { status: 200, body: { ok: true, sid: sessionId, copied: copied.length, skipped: skipped.length } }
+  out.sort((a, b) => b.mtime - a.mtime)
+  return out.slice(0, 500)
 }
 
 /**
@@ -2098,15 +2132,20 @@ async function snapshotDocs(root, sessionId) {
   if (names.length === 0) return
   /* 0.138 · B12：按本地日期翻页（以前是 UTC 日期，东八区要到早上 8 点才算新的一天）。 */
   const day = backupStamp(new Date()).slice(0, 8)
+  /* 0.138 · B4：这个会话今天已经判过（备过 / 已经有了）就不再碰磁盘。 */
+  const snapKey = 'snap|' + String(root) + '|' + tail + '|' + day
+  if (DONE_ONCE.has(snapKey)) return
   const backupRoot = path.join(root, '_backup')
   const target = path.join(backupRoot, tail + '-' + day)
   try {
     await fs.access(target)
+    DONE_ONCE.add(snapKey)
     return
   } catch (error) {
     /* 0.138 · A16：只有 ENOENT 才是「今天还没备过」；别的错误就不备了，免得盖掉已有的快照。 */
     if (error === null || error === undefined || error.code !== 'ENOENT') return
   }
+  DONE_ONCE.add(snapKey)
   try {
     await fs.mkdir(target, { recursive: true })
     for (const name of names) {
@@ -2139,6 +2178,17 @@ function registerDocRoute(ctx, config) {
 
           if (parsed.pathname === '/annotate-doc/sessions') {
             sendJson(res, 200, { ok: true, root, sessions: await listAll(root, ctx) })
+            return
+          }
+
+          /* 0.138 · B15：「从其它会话导入」先看清单再挑。只读。 */
+          if (parsed.pathname === '/annotate-doc/rescue-list') {
+            const sid = parsed.searchParams.get('sid') || ''
+            if (sid === '') {
+              sendJson(res, 400, { ok: false, reason: 'no-sid' })
+              return
+            }
+            sendJson(res, 200, { ok: true, sid, items: await rescueCandidates(root, sid) })
             return
           }
 
@@ -2264,7 +2314,7 @@ function registerDocRoute(ctx, config) {
               sendJson(res, 400, { ok: false, reason: 'no-sid' })
               return
             }
-            const out = await rescueDocs(root, sid)
+            const out = await rescueDocs(root, sid, payload === null || typeof payload !== 'object' ? undefined : payload.picks)
             sendJson(res, out.status, out.body)
             return
           }
@@ -2561,6 +2611,34 @@ function registerDocTools(ctx, config) {
  * 客户端异常落盘：`POST /annotate-log { text }` → `${DSH_HOME}/annotate-client-debug.log`。
  * 只用来排查「面板渲染不出来」这类看不见的错误，写一行 JSON，不做别的。
  */
+/** 客户端日志单个文件的上限；超了就把现在这份另存成带时间戳的归档，从空文件重新开始。 */
+const LOG_MAX_BYTES = 4 * 1024 * 1024
+
+/** 客户端日志的路径：和文档目录一样认 DSH_HOME。 */
+function clientLogPath() {
+  const home = typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== ''
+    ? process.env.DSH_HOME
+    : path.join(os.homedir(), '.dsh')
+  return path.join(home, 'annotate-client-debug.log')
+}
+
+/**
+ * 0.138 · B5：日志超过上限就轮转：不覆盖地拷成 \`annotate-client-debug.<YYYYMMDD-HHMMSS>.log\`，拷成了再把原文件清空。
+ * 归档不删（要清理由用户自己来）。返回归档文件名；没轮转返回空串。任何一步失败都不影响写日志。
+ */
+async function rotateLogIfBig(file, maxBytes) {
+  try {
+    const stat = await fs.stat(file)
+    if (stat.size < maxBytes) return ''
+    const stem = file.replace(/\.log$/u, '')
+    const target = await copyNoOverwrite(file, n => stem + '.' + backupStamp(new Date()) + (n === 1 ? '' : '-' + String(n)) + '.log')
+    await fs.truncate(file, 0)
+    return path.basename(target)
+  } catch (error) {
+    return ''
+  }
+}
+
 function registerClientLogRoute(ctx) {
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => webCtx.webServer.register({
@@ -2580,8 +2658,9 @@ function registerClientLogRoute(ctx) {
           } catch (error) {
             /* 不是 JSON 就按纯文本写 */
           }
-          const file = path.join(os.homedir(), '.dsh', 'annotate-client-debug.log')
+          const file = clientLogPath()
           await fs.mkdir(path.dirname(file), { recursive: true })
+          await rotateLogIfBig(file, LOG_MAX_BYTES)
           await fs.appendFile(file, text + '\n', 'utf8')
           sendJson(res, 200, { ok: true, file })
         } catch (error) {

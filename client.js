@@ -1583,6 +1583,47 @@ window.__ModuleLoader__.load({
       return bodyJson.slice(0, -1) + ',"docLibrary":' + legacyJson + '}'
     }
 
+    /** 文档库落盘的字节预算（按字符数算）。localStorage 一个源大约 500 万字符，给批注和别的留一半。 */
+    const DOCS_BUDGET_CHARS = 2500000
+
+    /**
+     * 0.138 · B6：文档库超过预算时，从最久没动的条目开始丢，直到放得下（纯函数，只影响落盘的那份，内存里的不动）。
+     * keepSid 那个会话的条目最后才动。以前只按条数裁（每会话 40 条 × 24 个会话），一条多大不管，
+     * 放不下时整份都写不进去——连批注也跟着不落盘，而且只在控制台说一声。
+     */
+    function trimDocsToBudget(docs, budget, keepSid) {
+      const all = docs === null || docs === undefined ? {} : docs
+      const rows = []
+      let total = 0
+      for (const [sid, bucket] of Object.entries(all)) {
+        for (const [key, entry] of Object.entries(bucket === null || bucket === undefined ? {} : bucket)) {
+          const size = entry !== null && entry !== undefined && typeof entry.text === 'string' ? entry.text.length : 0
+          total += size
+          rows.push({ sid, key, size, at: Number(entry !== null && entry !== undefined ? entry.at : 0) || 0 })
+        }
+      }
+      if (total <= budget) return { docs: all, dropped: 0 }
+      rows.sort((a, b) => ((a.sid === keepSid ? 1 : 0) - (b.sid === keepSid ? 1 : 0)) || (a.at - b.at))
+      const drop = new Set()
+      for (const row of rows) {
+        if (total <= budget) break
+        drop.add(row.sid + '\u0000' + row.key)
+        total -= row.size
+      }
+      const out = {}
+      for (const [sid, bucket] of Object.entries(all)) {
+        const kept = {}
+        for (const [key, entry] of Object.entries(bucket === null || bucket === undefined ? {} : bucket)) {
+          if (drop.has(sid + '\u0000' + key) !== true) kept[key] = entry
+        }
+        if (Object.keys(kept).length > 0) out[sid] = kept
+      }
+      return { docs: out, dropped: drop.size }
+    }
+
+    /** 本地存储写不进去时在面板上说一次（每次页面加载只说一次）。 */
+    let persistWarned = false
+
     function persist() {
       perf.cur.persist += 1
       try {
@@ -1591,12 +1632,9 @@ window.__ModuleLoader__.load({
           batchSeq: state.batchSeq,
           sessions: state.sessions,
           ui: state.ui,
-          doc: docForStorage(state.doc),
-          /* 0.138：历史版视图改成按会话存在内存里（docViews），不落盘；这个旧字段留空。 */
-          docPick: '',
           docFont: state.docFont,
           /* schema 3：按会话分桶的文档库。 */
-          docs: state.docs,
+          docs: trimDocsToBudget(state.docs, DOCS_BUDGET_CHARS, typeof state.docSid === 'string' ? state.docSid : '').docs,
           docDemote: state.docDemote === true,
           docDemoted: typeof state.docDemoted === 'number' ? state.docDemoted : 0,
           /* 旧的全局库 docLibrary：不在这里序列化，见 spliceLegacy（0.113）。 */
@@ -1620,6 +1658,16 @@ window.__ModuleLoader__.load({
         }), legacyJsonOf(state.docLibraryLegacy)))
       } catch (error) {
         console.warn('[annotate] 本地存储写不进去', error)
+        /* 0.138 · B6：以前只在控制台说。写不进去意味着之后的批注重启就没了，得让人知道。 */
+        if (persistWarned !== true) {
+          persistWarned = true
+          try {
+            window.setTimeout(() => {
+              try { logLine('本地存储写不进去：' + String(error !== null && error !== undefined && error.name !== undefined ? error.name : error)) } catch (inner) { /* 忽略 */ }
+              commit({ reanchorHint: '浏览器本地存储写不进去了（多半是满了）：这之后新加的批注，重启后可能不在。可以在文档下拉里点「只清显示」腾地方' })
+            }, 0)
+          } catch (inner) { /* 忽略 */ }
+        }
       }
     }
 
@@ -2074,7 +2122,13 @@ window.__ModuleLoader__.load({
       const text = doc === null || doc === undefined || typeof doc.source !== 'string' ? '' : doc.source
       if (sid === '' || text === '') return
       /* 0.136.5：带上「当前会话」（顶栏文档按钮报上来的 docSid），sid 对不上的不写。 */
-      if (shouldWriteDoc(doc, typeof state.docSid === 'string' ? state.docSid : '') !== true) return
+      if (shouldWriteDoc(doc, typeof state.docSid === 'string' ? state.docSid : '') !== true) {
+        /* 0.138 · B8：这份是用户在面板里改过的（local），只是因为「当前会话」这一刻对不上才没写：先记着，
+           等对上了再写（retryHeldWrite，每 1.5 秒看一次）。以前直接返回——不写、不记、不重试、不提示。 */
+        if (doc.local === true && shouldWriteDoc(doc, '') === true) runtime.heldWrite = doc
+        return
+      }
+      if (runtime.heldWrite !== undefined && runtime.heldWrite !== null && runtime.heldWrite.sid === doc.sid && runtime.heldWrite.key === doc.key) runtime.heldWrite = null
       /* **只有「本地改过」的内容才允许写盘。**
          以前从聊天采纳来的、从文件读来的内容也会写回去：模型用 doc_replace 改了文件，
          客户端下一拍把内存里的旧文写回，外部改动就被顶掉
@@ -2094,12 +2148,37 @@ window.__ModuleLoader__.load({
       }, 600)
     }
 
+    /** 0.138 · B15：宿主回的候选清单 → 面板上的勾选行（纯函数）。请求失败返回 null；默认都不勾，本会话已有同名的不能勾。 */
+    function rescueRows(data) {
+      if (data === null || data === undefined || data.ok !== true || Array.isArray(data.items) !== true) return null
+      return data.items
+        .filter(item => item !== null && item !== undefined && typeof item.folder === 'string' && typeof item.file === 'string')
+        .map(item => ({ folder: item.folder, file: item.file, bytes: Number(item.bytes) || 0, exists: item.exists === true, on: false }))
+    }
+
+    /** 0.138 · B15：勾了哪些（已有同名的不算），就是要发给宿主的 picks。 */
+    function rescuePicks(rows) {
+      return (Array.isArray(rows) ? rows : [])
+        .filter(row => row !== null && row !== undefined && row.on === true && row.exists !== true)
+        .map(row => ({ folder: row.folder, file: row.file }))
+    }
+
     /** 0.138 · A12：「删本会话」那次 tidy 请求的结果 → 给用户的一句话（纯函数）。 */
     function tidyVerdict(data) {
       if (data === null || data === undefined) return { ok: false, text: '没挪成：连不上宿主，文件和列表都没动' }
       if (data.ok !== true) return { ok: false, text: '没挪成：' + String(data.reason === undefined || data.reason === '' ? '未知原因' : data.reason) + '，文件和列表都没动' }
       if (data.moved === true) return { ok: true, text: '已把本会话的文档文件挪进回收目录：' + String(data.trash === undefined ? '_trash' : data.trash) }
       return { ok: true, text: '本会话在磁盘上没有文档文件夹（或挪不动），只清空了列表' }
+    }
+
+    /** 0.138 · B8：有被挡下的本地改动、现在「当前会话」对上了，就把它写下去。返回这次有没有去写。 */
+    function retryHeldWrite() {
+      const held = runtime.heldWrite
+      if (held === undefined || held === null) return false
+      if (shouldWriteDoc(held, typeof state.docSid === 'string' ? state.docSid : '') !== true) return false
+      runtime.heldWrite = null
+      scheduleDocFile(held)
+      return true
     }
 
     /** 0.138 · A3：这份文档对应的磁盘文件，客户端最后一次确知的 mtime（读进面板时的，或自己上一次写成功后宿主回的），取较新的；都没有回 0。 */
@@ -2491,6 +2570,26 @@ window.__ModuleLoader__.load({
       putDoc(one)
     }
 
+    /** 清单多久之内算新鲜（两处轮询都是 4 秒一次）。 */
+    const LIST_CACHE_MS = 3500
+
+    /**
+     * 0.138 · B4：取本会话的文档清单，3.5 秒内的重复请求共用同一次。
+     * 以前文档面板、自动打开、清理各取各的，面板开着时同一个会话每 4 秒打两三次。失败不缓存（下一次照常重试）。
+     */
+    function fetchDocList(sessionId) {
+      if (runtime.listCache === undefined) runtime.listCache = {}
+      const now = Date.now()
+      const hit = runtime.listCache[sessionId]
+      if (hit !== undefined && now - hit.at < LIST_CACHE_MS) return hit.promise
+      const promise = fetch('/annotate-doc/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
+      runtime.listCache[sessionId] = { at: now, promise }
+      promise.catch(() => {
+        if (runtime.listCache[sessionId] !== undefined && runtime.listCache[sessionId].promise === promise) delete runtime.listCache[sessionId]
+      })
+      return promise
+    }
+
     async function syncDocsFromDisk(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return
       const now = Date.now()
@@ -2498,7 +2597,7 @@ window.__ModuleLoader__.load({
       runtime.diskSyncAt[sessionId] = now
       let listed = null
       try {
-        listed = await fetch('/annotate-doc/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
+        listed = await fetchDocList(sessionId)
       } catch (error) {
         return
       }
@@ -2762,7 +2861,7 @@ window.__ModuleLoader__.load({
       runtime.docPurged[sessionId] = true
       let items = []
       try {
-        const res = await fetch('/annotate-doc/list?sid=' + encodeURIComponent(sessionId)).then(r => r.json())
+        const res = await fetchDocList(sessionId)
         /* 0.138 · A15：宿主回的是失败（{ok:false}）就什么都不清。以前当成「磁盘上 0 份」，把本会话库里的文件条目全清、当前文档也清空。
            这次清理就不做了（它只是打扫残影，每个会话每次启动一次）；在面板上说一声，日志记一行。 */
         if (res === null || res === undefined || res.ok !== true || Array.isArray(res.items) !== true) {
@@ -3919,8 +4018,44 @@ window.__ModuleLoader__.load({
     }
 
     /** 我发出去那条消息所在的最深元素：它之后的内容才算回复。 */
+    /* 0.138 · B3：整段聊天的文字，250 毫秒内重复要就用同一份（一拍里会为好几条批注各找几次锚点）。 */
+    const flowTextCache = { flow: null, text: '', at: 0 }
+    function flowTextOf(flow) {
+      const now = Date.now()
+      if (flowTextCache.flow === flow && now - flowTextCache.at < 250) return flowTextCache.text
+      flowTextCache.flow = flow
+      flowTextCache.text = typeof flow.textContent === 'string' ? flow.textContent : ''
+      flowTextCache.at = now
+      return flowTextCache.text
+    }
+
+    /** 0.138 · B3：「已发送」等多久没等到回复、聊天里也找不到当时那条了，就不再等。 */
+    const SENT_TIMEOUT_MS = 24 * 60 * 60 * 1000
+    function sentExpired(entry, now) {
+      const at = entry === null || entry === undefined ? NaN : Number(entry.sentAt)
+      return Number.isFinite(at) && at > 0 && Number(now) - at > SENT_TIMEOUT_MS
+    }
+
+    /**
+     * 0.138 · B9：用「末 12 个字」找到的锚点只在用户消息里才认。
+     * 末 12 个字很容易重复——默认两个表情的发送行，末 12 个字正好是整段「 → 👍 对，就这么做」，所有同表情批注都一样；
+     * 助手在回复里把这句话复述一遍，也会被当成锚点。认不出节点种类（宿主没标）时照旧放行。
+     */
+    function userAnchorOf(flow, shortTail) {
+      const anchor = anchorOf(flow, shortTail)
+      if (anchor === null) return null
+      const kind = nodeKind(anchor)
+      return kind === '' || USER_KINDS.indexOf(kind) >= 0 ? anchor : null
+    }
+
     function anchorOf(flow, tail) {
       if (tail === '') return null
+      /* 0.138 · B3：先对整段聊天判一次有没有这串字，没有就不用逐个元素扫了（以前每次都把每个元素的全文取一遍）。 */
+      try {
+        if (flowTextOf(flow).indexOf(tail) < 0) return null
+      } catch (error) {
+        return null
+      }
       let all = []
       try {
         all = [...flow.querySelectorAll('*')]
@@ -4087,6 +4222,7 @@ window.__ModuleLoader__.load({
     /** 失败种类 → 卡片上那句人话。 */
     function failureNote(kind) {
       if (kind === 'turn-max-tokens') return '这一轮被长度上限截断了，没有得到回复。可以点「重发」。'
+      if (kind === 'timeout') return '超过一天没等到回复，聊天里也找不到当时发出去的那条了。可以点「重发」。'
       return '这一轮出错了，没有得到回复。可以点「重发」。'
     }
 
@@ -4102,8 +4238,12 @@ window.__ModuleLoader__.load({
         const tail = typeof entry.sentTail === 'string' ? entry.sentTail : ''
         if (tail === '') continue
         let anchor = anchorOf(flow, tail)
-        if (anchor === null && tail.length > 12) anchor = anchorOf(flow, tail.slice(-12))
-        if (anchor === null) continue
+        if (anchor === null && tail.length > 12) anchor = userAnchorOf(flow, tail.slice(-12))
+        if (anchor === null) {
+          /* 0.138 · B3：聊天里已经找不到当时发出去的那条，又过了一天：不再每 1.5 秒为它扫一遍，标成没等到（可以重发）。 */
+          if (sentExpired(entry, Date.now())) out.set(entry.id, 'timeout')
+          continue
+        }
         const kind = failureAfter(flow, anchor)
         if (kind === null) continue
         out.set(entry.id, kind)
@@ -4138,12 +4278,11 @@ window.__ModuleLoader__.load({
      * 两者不同就都跑：每个会话的锚点（sentTail）只会出现在它自己的聊天流里，跑别人的会话只会空转，不会配错。
      */
     function pairTargets(active, docSid) {
-      const out = []
-      for (const sid of [docSid, active]) {
-        if (typeof sid !== 'string' || sid === '' || out.indexOf(sid) >= 0) continue
-        out.push(sid)
-      }
-      return out
+      /* 0.138 · B9：知道屏幕上是哪个会话（docSid）时**只跑它**。配对是拿批注去对屏幕上那一段聊天，
+         拿别的会话的批注去对，只可能配错（以前两个都跑，靠「锚点不会重复」兜着，而末 12 个字其实很容易重复）。
+         不知道（顶栏按钮还没报上来）才退回 active。 */
+      if (typeof docSid === 'string' && docSid !== '') return [docSid]
+      return typeof active === 'string' && active !== '' ? [active] : []
     }
 
     /**
@@ -4247,7 +4386,7 @@ window.__ModuleLoader__.load({
         if (slot === null || typeof slot !== 'object' || typeof slot.tail !== 'string' || slot.tail === '') continue
         /* 长尾在渲染里可能被折行/压空白的改动弄丢，退一级用最后 12 个字再找一次。 */
         let anchor = anchorOf(flow, slot.tail)
-        if (anchor === null && slot.tail.length > 12) anchor = anchorOf(flow, slot.tail.slice(-12))
+        if (anchor === null && slot.tail.length > 12) anchor = userAnchorOf(flow, slot.tail.slice(-12))
         if (anchor === null) continue
         const parts = paragraphsAfter(flow, anchor)
         if (parts.length === 0) continue
@@ -8633,6 +8772,9 @@ window.__ModuleLoader__.load({
     /* 0.138 · A13：以前记在一个 WeakSet 里，而 WeakSet 不能遍历（Array.from 永远是空数组）——
        所以点「显示原文」时一个都放不出来。改成在节点上打标记，要放的时候按标记找。 */
     const DOC_HIDDEN_ATTR = 'data-dsha-hidden'
+    /* 0.138 · B2：已经判定「不是文档围栏」的代码块。以前每 1.5 秒把聊天里每个代码块的全文取出来再按行切两遍，只为看第一行；
+       现在第一行定了（有换行，或已经够长）的普通代码块只判一次。文档围栏很少，仍然每拍都看（它可能被改写成别的）。 */
+    const plainFences = new WeakSet()
 
     /**
      * 把一段聊天流里的文档围栏藏起来（hide=true）或全放出来（hide=false）。只碰我们自己藏过的节点。
@@ -8655,14 +8797,18 @@ window.__ModuleLoader__.load({
       for (const code of Array.from(flow.querySelectorAll('pre code'))) {
         const pre = typeof code.closest === 'function' ? code.closest('pre') : null
         if (pre === null || pre === undefined) continue
-        const text = String(code.textContent === undefined ? '' : code.textContent)
-        const first = String(text.split('\n')[0] === undefined ? '' : text.split('\n')[0]).trim().toLowerCase()
+        if (plainFences.has(code)) continue
+        const raw = code.textContent
+        const text = String(raw === undefined || raw === null ? '' : raw)
+        const cut = text.indexOf('\n')
+        const first = (cut < 0 ? text : text.slice(0, cut)).trim().toLowerCase()
         const classes = String(code.className === undefined ? '' : code.className) + ' '
           + String(pre.className === undefined ? '' : pre.className)
         const isDoc = classes.indexOf('dsh-doc') >= 0
           || classes.indexOf('language-doc') >= 0
           || first === 'dsh-doc'
           || first === 'dsh-doc+'
+        if (isDoc !== true && (cut >= 0 || text.length >= 16)) plainFences.add(code)
         if (isDoc) {
           seen.add(pre)
           /* React 重渲染会把 style 冲掉：标记还在就再藏一次。 */
@@ -8770,7 +8916,7 @@ window.__ModuleLoader__.load({
       try {
         let listed = null
         try {
-          listed = await fetch('/annotate-doc/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
+          listed = await fetchDocList(sessionId)
         } catch (error) {
           return
         }
@@ -8849,6 +8995,12 @@ window.__ModuleLoader__.load({
           }
           /* 0.137.2：工具写盘的新文档也要能自动打开（只看当前显示的会话 docSid）。 */
           void autoOpenFromDisk(liveSid)
+          /* 0.138 · B8：之前因为「当前会话」对不上没写下去的本地改动，对上了就补写。 */
+          try {
+            retryHeldWrite()
+          } catch (error) {
+            /* 下一轮再试 */
+          }
           /* 回执配对别跟脏标记绑死：聊天流的节点被换掉、或者锚点那一拍刚好没有变化，
              都会让批注「一直蓝着不收绿」。它自己会先判有没有待回复的批注，空跑很便宜。 */
           reconcileAll()
@@ -9806,6 +9958,8 @@ window.__ModuleLoader__.load({
       const [probe, setProbe] = React.useState('')
       const [candidate, setCandidate] = React.useState('')
       const [navOpen, setNavOpen] = React.useState(false)
+      /* 0.138 · B15：「从其它会话导入文档」的清单；null = 没在挑。{ rows: [{ folder, file, bytes, exists, on }], busy } */
+      const [rescue, setRescue] = React.useState(null)
       const open = embedded || store.docOpen === true || (wide && store.docWide === true)
 
       /* 面板真的开着、并且显示的就是当前这份 → 记「看过」，顶栏提示点随之熄灭。 */
@@ -11730,37 +11884,82 @@ window.__ModuleLoader__.load({
                     setNavOpen(false)
                   },
                 }, '在编辑器里打开'),
-                /* 0.123：会话 id 变了以后，把别的会话目录里的文档一键捞回来。 */
-                h('div', {
-                  key: 'rescue',
-                  className: 'dsha-nav-item',
-                  title: '会话 id 变化（重启/续话）后，旧目录里的文档会看不到；点这里把其它会话目录的 .md 都复制进本会话（只增不删）',
-                  onClick: () => {
-                    /* 本会话已经有文档时先问一句：继续只会追加「不同名」的那些，容易产生一堆近似重复。 */
-                    if (docs.length > 0) {
-                      const sure = window.confirm('本会话已经有 ' + String(docs.length) + ' 份文档。\n\n导入只会补充「本会话没有的文件名」，可能带进同名不同写法的重复项。继续吗？')
-                      if (sure !== true) return
-                    }
-                    void (async () => {
-                      try {
-                        const data = await fetch('/annotate-doc/rescue', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ sid: sessionId }),
-                        }).then(response => response.json())
-                        if (data !== null && data.ok === true) {
-                          window.alert('已从其它会话目录复制 ' + String(data.copied) + ' 份文档（同名跳过 ' + String(data.skipped) + ' 份）。')
-                          markScanDirty('rescue')
-                        } else {
-                          window.alert('没导入成功：' + String(data === null ? '未知原因' : data.reason || '未知原因'))
+                /* 0.138 · B15：从其它会话导入——**先列清单，挑了再拷**。以前一点就把所有别的会话目录里的 .md 全拷进来。 */
+                rescue === null
+                  ? h('div', {
+                    key: 'rescue',
+                    className: 'dsha-nav-item',
+                    title: '会话 id 变化（重启/续话）后，旧目录里的文档会看不到；点这里列出其它会话目录里的 .md，勾选要的再导入（只增不删、同名不覆盖）',
+                    onClick: () => {
+                      void (async () => {
+                        let data = null
+                        try {
+                          data = await fetch('/annotate-doc/rescue-list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
+                        } catch (error) {
+                          data = null
                         }
-                      } catch (error) {
-                        window.alert('没导入成功：连不上宿主（宿主需要重启到 0.123 才有这个接口）')
-                      }
-                    })()
-                    setNavOpen(false)
-                  },
-                }, '从其它会话导入文档'),
+                        const rows = rescueRows(data)
+                        if (rows === null) {
+                          window.alert('列不出来：连不上宿主，或宿主还没重载到 0.138')
+                          return
+                        }
+                        if (rows.length === 0) {
+                          window.alert('其它会话目录里没有文档可以导入。')
+                          return
+                        }
+                        setRescue({ rows, busy: false })
+                      })()
+                    },
+                  }, '从其它会话导入文档…')
+                  : h('div', { key: 'rescue-box', className: 'dsha-nav-rescue', onClick: event => event.stopPropagation() },
+                    h('div', { className: 'dsha-nav-label' }, '勾选要导入的文档', h('span', { className: 'dsha-nav-label-n' }, String(rescue.rows.filter(row => row.on === true).length) + ' / ' + String(rescue.rows.length))),
+                    rescue.rows.map((row, index) => h('label', {
+                      key: row.folder + '/' + row.file,
+                      className: 'dsha-nav-item',
+                      title: row.exists === true ? '本会话已经有同名文件，导入时会跳过（不覆盖）' : '来自会话目录 ' + row.folder,
+                    },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: row.on === true,
+                        disabled: row.exists === true || rescue.busy === true,
+                        onChange: event => setRescue({ ...rescue, rows: rescue.rows.map((one, at) => (at === index ? { ...one, on: event.target.checked } : one)) }),
+                      }),
+                      h('span', null, row.file),
+                      h('span', { className: 'dsha-nav-meta' }, row.exists === true ? '已有同名' : row.folder))),
+                    h('div', { className: 'dsha-nav-item', style: { cursor: 'default' } },
+                      h('div', { className: 'dsha-nav-chips' },
+                        h('button', {
+                          type: 'button',
+                          className: 'dsha-mini',
+                          disabled: rescue.busy === true || rescue.rows.some(row => row.on === true) !== true,
+                          onClick: () => {
+                            const picks = rescuePicks(rescue.rows)
+                            if (picks.length === 0) return
+                            setRescue({ ...rescue, busy: true })
+                            void (async () => {
+                              let data = null
+                              try {
+                                data = await fetch('/annotate-doc/rescue', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ sid: sessionId, picks }),
+                                }).then(response => response.json())
+                              } catch (error) {
+                                data = null
+                              }
+                              setRescue(null)
+                              setNavOpen(false)
+                              if (data !== null && data.ok === true) {
+                                runtime.listCache = {}
+                                markScanDirty('rescue')
+                                commit({ reanchorHint: '已导入 ' + String(data.copied) + ' 份文档' + (Number(data.skipped) > 0 ? '，同名跳过 ' + String(data.skipped) + ' 份' : '') + (Number(data.failed) > 0 ? '，' + String(data.failed) + ' 份没拷成' : '') })
+                              } else {
+                                window.alert('没导入成功：' + String(data === null ? '连不上宿主' : data.reason || '未知原因'))
+                              }
+                            })()
+                          },
+                        }, '导入选中的'),
+                        h('button', { type: 'button', className: 'dsha-mini', disabled: rescue.busy === true, onClick: () => setRescue(null) }, '取消')))),
                 /* ---- 分割线：设置项 与 整理（会删东西的三项合成一行小按钮） ---- */
                 h('div', { key: 'sep-tidy', className: 'dsha-nav-sep' }),
                 h('div', {
@@ -11816,6 +12015,7 @@ window.__ModuleLoader__.load({
                           /* 文件挪走了才清本地的：清空本会话自己的桶；别的会话的桶不受影响。 */
                           docFileTried.delete(sessionId)
                           delete runtime.docBySid[sessionId]
+                          runtime.listCache = {}
                           libCommit(sessionId, {}, { doc: docBelongsTo(state.doc, sessionId) ? null : state.doc, ...viewPatch(sessionId, null), reanchorHint: verdict.text }, true)
                         })()
                       },
@@ -12618,7 +12818,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
@@ -12654,7 +12854,8 @@ window.__ModuleLoader__.load({
         ctx.effect(() => installResizeMarker(), 'annotate: 缩放标记')
         /* 0.113 · 性能账（7.2）：每 10 秒一行写进 /annotate-log；附只读调试口与扫描模式开关（7.3 A/B）。 */
         ctx.effect(() => {
-          const timer = window.setInterval(perfFlush, 10000)
+          /* 0.138 · B5：性能行一分钟一条（以前 10 秒一条，日志里一多半是它）。 */
+          const timer = window.setInterval(perfFlush, 60000)
           window.__dshaPerf = () => {
             const cur = perf.cur
             return {
