@@ -2644,6 +2644,9 @@ window.__ModuleLoader__.load({
       /* 0.113.4：已有条目的正文可能和磁盘对不上（旧版本取错文件留下的）。
          按 UTF-8 字节数比对，对不上就重取一次；服务器现在会 404 而不是退回别的文件。 */
       const repaired = { ...bucket }
+      /* 0.138.1 · F2：字节数一样、但磁盘上的版本戳更新的条目也重取。当前文档那一条不在这里管（文件刷新管它，那边会避开正在编辑的时候）。 */
+      const shownNow = docForSession(sessionId)
+      const shownKeyNow = shownNow !== null && shownNow !== undefined && typeof shownNow.key === 'string' ? shownNow.key : ''
       /* 0.138 · A6：只记「这一轮改了哪几条」，提交时叠到那一刻最新的库上。以前提交的是开头那份快照，
          中间等网络的时候别处入库的条目会被盖掉；更糟的是下面「新文件」那一步又拿开头的快照当底，把刚修好的正文盖回旧的。 */
       const fixes = {}
@@ -2655,7 +2658,7 @@ window.__ModuleLoader__.load({
         const key = tail + file
         const entry = repaired[key]
         if (entry === undefined || entry === null) continue
-        if (needsTextRefresh(entry.text, item.bytes) !== true) continue
+        if (needsTextRefresh(entry.text, item.bytes) !== true && (key === shownKeyNow || libStaleByMtime(entry, item) !== true)) continue
         try {
           const got = await fetch('/annotate-doc/latest?sid=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(file)).then(response => response.json())
           if (got !== null && got.ok === true && typeof got.text === 'string' && got.text !== '') {
@@ -2976,6 +2979,17 @@ window.__ModuleLoader__.load({
         /* 正在看历史版时，这次刷新要**同时退出历史版**，否则文件内容进不了面板
            （0.87 之前正是被持久化的 docPick 锁死的）。只退本会话自己的。 */
         const leavePick = docViewOf(sessionId) !== null
+        /* 0.138.1 · F2：库里那条跟着换成刚读到的正文。以前只换面板、不换库：字节数没变时库永远不会重取，
+           下一拍「库对齐」就拿库里的旧正文把面板换回去（真机：换文档 file-refresh / library-sync 每 4 秒成对出现）。 */
+        {
+          const fileKey = 'file:' + sessionTail(sessionId) + '/' + String(one.file === undefined ? '' : one.file)
+          const old = libEntryOf(sessionId, fileKey)
+          const base = old === undefined || old === null ? { trusted: true } : old
+          libCommit(sessionId, {
+            ...libOf(sessionId),
+            [fileKey]: { ...base, title: typeof one.title === 'string' && one.title !== '' ? one.title : String(base.title === undefined ? '' : base.title), text: one.text, at: mtime > 0 ? mtime : Date.now(), sid: sessionId, mtime },
+          })
+        }
         runtime.docWhy = 'file-refresh'
         putDoc({
           sid: sessionId,
@@ -3782,6 +3796,29 @@ window.__ModuleLoader__.load({
       if (current === null || current === undefined) return true
       if (current.local === true) return false
       return current.source !== file.text
+    }
+
+    /**
+     * 0.138.1 · F2 · 纯函数：当前文档（文件键）和库里那条正文不一样时，要不要按库里的重建。
+     * 以前只要不一样就按库里的来。可是库里那条只在「字节数和磁盘对不上」时才重取：工具把文件改成**一样长**的内容
+     * （真机：V1 → V2）时，文件刷新把面板换成新的，库里还是旧的，这道护栏 300 毫秒后又把旧的换回来，每 4 秒一个来回。
+     * 现在：两边都记着版本戳、而且库里那条更旧，就不拿它盖当前文档。
+     */
+    function librarySyncWins(cur, entry) {
+      if (cur === null || cur === undefined || entry === null || entry === undefined) return false
+      if (typeof entry.text !== 'string' || entry.text === '' || entry.text === cur.source) return false
+      const curMtime = typeof cur.fileMtime === 'number' ? cur.fileMtime : 0
+      const libMtime = typeof entry.mtime === 'number' ? entry.mtime : 0
+      if (curMtime > 0 && libMtime > 0 && libMtime + 1 < curMtime) return false
+      return true
+    }
+
+    /** 0.138.1 · F2 · 纯函数：库里这条记着的版本戳比磁盘清单上的旧（字节数一样也算过期）。没记过版本戳的老条目不算。 */
+    function libStaleByMtime(entry, item) {
+      if (entry === null || entry === undefined || item === null || item === undefined) return false
+      const libMtime = typeof entry.mtime === 'number' ? entry.mtime : 0
+      const diskMtime = Number(item.mtime) || 0
+      return libMtime > 0 && diskMtime > libMtime + 1
     }
 
     function shouldAdopt(chatKey, adopted, current, pick) {
@@ -10299,8 +10336,8 @@ window.__ModuleLoader__.load({
         const curKey = cur !== null && cur !== undefined && typeof cur.key === 'string' ? cur.key : ''
         if (curKey.indexOf('file:') === 0 && cur.local !== true) {
           const entry = libEntryOf(sessionId, curKey)
-          if (entry !== undefined && entry !== null && typeof entry.text === 'string'
-            && entry.text !== '' && entry.text !== cur.source) {
+          /* 0.138.1 · F2：库里那条比当前文档旧就不盖（librarySyncWins）。 */
+          if (librarySyncWins(cur, entry)) {
             const freshBlocks = parseMarkdownDoc(entry.text)
             runtime.docWhy = 'library-sync'
             putDoc({
@@ -12880,7 +12917,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
