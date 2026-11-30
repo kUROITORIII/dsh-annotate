@@ -189,6 +189,18 @@ window.__ModuleLoader__.load({
 .dsha-doc-li[data-num]::before{content:attr(data-num) ". ";color:var(--dsw-alias-label-secondary)}
 .dsha-doc-li[data-task="open"]::before{content:"☐ ";color:var(--dsw-alias-label-secondary)}
 .dsha-doc-li[data-task="done"]::before{content:"✓ ";color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,var(--dsw-alias-label-primary))}
+/* 0.139：任务项的方框是个真按钮（.dsha-task-box，里面没有字，符号用 ::before 画——DOM 文本不多一个字，划句偏移不变）。
+   有按钮时 li 自己不再画符号；编辑模式下没有按钮，还是上面两条。完成的任务项：字变灰 + 删除线（按钮是 inline-block，删除线不会划到它身上）。 */
+.dsha-doc-li[data-task-box]::before{content:none}
+.dsha-task-box{display:inline-block;box-sizing:border-box;width:1.25em;height:1.25em;margin:0 .35em 0 0;padding:0;border:0;border-radius:4px;background:transparent;
+  font:inherit;line-height:1.25em;text-align:center;vertical-align:baseline;cursor:pointer;user-select:none;-webkit-user-select:none;text-decoration:none;color:var(--dsw-alias-label-secondary)}
+.dsha-task-box::before{content:"☐"}
+.dsha-task-box[data-state="done"]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,var(--dsw-alias-label-primary))}
+.dsha-task-box[data-state="done"]::before{content:"✓"}
+.dsha-task-box:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent)}
+.dsha-task-box:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
+.dsha-task-box[data-busy="1"]{opacity:.45;cursor:progress}
+.dsha-doc-li[data-task="done"]{color:var(--dsw-alias-label-secondary);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dsw-alias-label-secondary) 70%,transparent)}
 .dsha-doc-li[data-depth="1"]{margin-left:18px}
 .dsha-doc-li[data-depth="2"]{margin-left:36px}
 .dsha-doc-li[data-depth="3"]{margin-left:54px}
@@ -6832,7 +6844,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.138.1'
+    const PLUGIN_VERSION = '0.139.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10017,6 +10029,187 @@ window.__ModuleLoader__.load({
       return Number.isFinite(w) && w > 0 && w < TOOLBAR_NARROW_PX
     }
 
+    /* ============ 0.139：可点清单（任务项的方框点一下，原文那一行的 [ ] / [x] 互换） ============ */
+
+    /** 一行是不是任务项：`- [ ] …` / `* [x] …`（前面可以有缩进，x 大小写都认）。传进来的行不带行尾的 \r。 */
+    const TASK_LINE = /^(\s*[-*]\s+\[)([ xX])(\]\s*)(.*)$/u
+
+    /**
+     * 纯函数：两次解析出来的块，是不是「只有第 index 块的完成态换了，别的一模一样」。
+     * 这是勾选写回的硬规矩（和表格写回同一个思路）：改完重新解析一遍，对不上就一个字不写。
+     */
+    function taskOnlyChange(before, after, index) {
+      if (Array.isArray(before) !== true || Array.isArray(after) !== true || before.length !== after.length) return false
+      for (let i = 0; i < before.length; i += 1) {
+        const a = before[i]
+        const b = after[i]
+        if (a === null || a === undefined || b === null || b === undefined) return false
+        if (i !== index) {
+          if (JSON.stringify(a) !== JSON.stringify(b)) return false
+          continue
+        }
+        if (a.kind !== 'li' || b.kind !== 'li') return false
+        if ((a.task !== 'open' && a.task !== 'done') || (b.task !== 'open' && b.task !== 'done') || a.task === b.task) return false
+        if (JSON.stringify({ ...a, task: '' }) !== JSON.stringify({ ...b, task: '' })) return false
+      }
+      return true
+    }
+
+    /**
+     * 纯函数：算出「把第 index 块这个任务项勾上 / 取消」之后的全文。
+     * - 只换那一行方括号里的**一个字符**（空格 ↔ x）；别的行、行尾（\r\n 也好 \n 也好）、缩进、文末有没有换行，都原样；
+     * - 不靠「数第几行」去找：把原文里状态对得上的任务行逐个试——换掉、重新解析、要求「只有第 index 块变了」，
+     *   恰好一行满足才算数。代码块里长得像任务项的行、两条字面一样的任务项，都不会被错改；
+     * - 读的时候 `[X]` 大写也认；写的时候一律写小写 `[x]`。
+     * @returns {{ ok: true, source: string, blocks: object[], line: number, to: 'open'|'done' } | { ok: false, reason: string }}
+     */
+    function planTaskToggle(source, blocks, index, parse) {
+      const parseDoc = typeof parse === 'function' ? parse : parseMarkdownDoc
+      const text = typeof source === 'string' ? source : ''
+      const list = Array.isArray(blocks) ? blocks : []
+      const block = list[index]
+      if (block === undefined || block === null || block.kind !== 'li' || (block.task !== 'open' && block.task !== 'done')) {
+        return { ok: false, reason: '这一行已经不是任务项了（文档可能刚被改过），没有勾' }
+      }
+      /* 面板上的块必须就是这份原文解析出来的：续写拼接、编辑到一半这些情况对不上，就不碰。 */
+      const base = parseDoc(text)
+      if (JSON.stringify(base) !== JSON.stringify(list)) return { ok: false, reason: '面板上的内容和文件原文对不上（文档刚被改过，或还有没存好的编辑），这次没有勾；稍等面板刷新后再点' }
+      const to = block.task === 'open' ? 'done' : 'open'
+      const hits = []
+      let start = 0
+      let lineNo = 0
+      while (start <= text.length) {
+        const nl = text.indexOf('\n', start)
+        const end = nl < 0 ? text.length : nl
+        lineNo += 1
+        const raw = text.slice(start, end)
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+        const m = TASK_LINE.exec(line)
+        if (m !== null && (m[2] === ' ') === (block.task === 'open')) {
+          const at = start + m[1].length
+          const next = text.slice(0, at) + (to === 'done' ? 'x' : ' ') + text.slice(at + 1)
+          const parsed = parseDoc(next)
+          if (taskOnlyChange(list, parsed, index)) hits.push({ source: next, blocks: parsed, line: lineNo })
+          if (hits.length > 1) break
+        }
+        if (nl < 0) break
+        start = nl + 1
+      }
+      if (hits.length !== 1) return { ok: false, reason: '在文件原文里找不到这一条任务项（文档可能刚被改过），没有勾' }
+      return { ok: true, source: hits[0].source, blocks: hits[0].blocks, line: hits[0].line, to }
+    }
+
+    /** 把一份文档的全文发给宿主写盘，等结果回来（不重试、不提示；怎么处理由调用方定）。请求体和 writeDocFile 是同一套字段。 */
+    async function postDocText(doc, text, expect) {
+      let status = 0
+      let data = null
+      try {
+        const key = typeof doc.key === 'string' ? doc.key : ''
+        const slash = key.indexOf('file:') === 0 ? key.indexOf('/', 5) : -1
+        const response = await fetch('/annotate-doc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sid: doc.sid, title: typeof doc.title === 'string' ? doc.title : '', text,
+            fileName: typeof doc.fileName === 'string' ? doc.fileName : '',
+            tail: slash > 5 ? key.slice(5, slash) : '',
+            ...(expect > 0 ? { mtime: expect } : {}),
+          }),
+        })
+        status = response.status
+        data = await response.json()
+      } catch (error) {
+        data = null
+      }
+      return { status, data }
+    }
+
+    /** 勾选的每种结果 → 给用户的一句话（纯函数；ok 不用说话，面板上看得见）。 */
+    function taskToggleHint(kind, reason) {
+      if (kind === 'history') return '正在看的不是当前这份（只读）：先点「回到最新」再勾'
+      if (kind === 'not-current') return '这份不是本会话当前的文档，没有勾'
+      if (kind === 'read-only') return '这类文件只读，不能勾'
+      if (kind === 'appended') return '这份文档是续写拼起来的，原文对不上，不能直接勾'
+      if (kind === 'editing') return '正在编辑：先点「完成」再勾'
+      if (kind === 'busy') return '上一次勾选还在保存，稍等再点'
+      if (kind === 'stale') return '没勾上：这份文件刚在别处被改过（比如 AI 用工具改了）。文件没有动；面板几秒内会换成最新内容，到时再点一次'
+      if (kind === 'fail') return '没勾上：写盘失败（' + String(reason === undefined || reason === '' ? '未知原因' : reason) + '）。文件和面板都没有改'
+      if (kind === 'plan') return String(reason)
+      return ''
+    }
+
+    const TASK_DEPS = { parse: parseMarkdownDoc, post: postDocText, putDoc, commit, libEntryOf, libOf, libCommit, docForSession, pickOf }
+
+    /**
+     * 点了任务项的方框：先把新全文算出来、核过、**写盘成功以后**才改面板。任何一步不成都只提示、面板和文件都不动。
+     * ctx = { sessionId, doc（面板上正画着的那份）, index（块序号）, viewing（是不是在看历史版）, editing }
+     * 返回这次的结果种类（'ok' / 'history' / 'not-current' / 'read-only' / 'appended' / 'editing' / 'busy' / 'plan' / 'stale' / 'fail'），断言用。
+     */
+    async function taskToggleRun(ctx, deps) {
+      const { sessionId, doc, index } = ctx
+      const { parse, post, putDoc, commit, libEntryOf, libOf, libCommit, docForSession, pickOf } = deps === undefined || deps === null ? TASK_DEPS : deps
+      const refuse = (kind, reason) => {
+        commit({ reanchorHint: taskToggleHint(kind, reason) })
+        return kind
+      }
+      if (ctx.viewing === true || pickOf(sessionId) !== '') return refuse('history')
+      if (ctx.editing === true) return refuse('editing')
+      const current = docForSession(sessionId)
+      /* 「画着的这份」就是本会话当前这份：同一个对象，或者键和原文都一样（全局那份和会话自己那份有时是两个对象、内容相同）。 */
+      const sameNow = (one) => one !== null && one !== undefined && (one === doc || (one.key === doc.key && one.source === doc.source))
+      if (doc === null || doc === undefined || typeof doc.sid !== 'string' || doc.sid !== sessionId || sameNow(current) !== true) return refuse('not-current')
+      if (isFileDoc(doc)) return refuse('read-only')
+      if (Array.isArray(doc.appends) === true && doc.appends.length > 0) return refuse('appended')
+      if (runtime.taskBusy === undefined) runtime.taskBusy = {}
+      if (runtime.taskBusy[sessionId] === true) return refuse('busy')
+      const plan = planTaskToggle(doc.source, doc.blocks, index, parse)
+      if (plan.ok !== true) return refuse('plan', plan.reason)
+      const stampKey = sessionId + '|' + String(doc.key === undefined ? '' : doc.key)
+      const expect = docExpectMtime(doc, runtime.docWrote === undefined ? 0 : runtime.docWrote[stampKey])
+      runtime.taskBusy[sessionId] = true
+      let sent = { status: 0, data: null }
+      try {
+        sent = await post(doc, plan.source, expect)
+      } finally {
+        runtime.taskBusy[sessionId] = false
+      }
+      const verdict = docWriteVerdict(sent.status, sent.data)
+      if (verdict.kind !== 'ok') {
+        try { logLine('勾选没写成 [' + sessionTail(sessionId) + '] ' + verdict.kind + ' ' + String(verdict.reason)) } catch (error) { /* 忽略 */ }
+        return refuse(verdict.kind === 'stale' ? 'stale' : 'fail', verdict.reason)
+      }
+      /* 等写盘的这一会儿，面板上的文档被换掉了（文件刷新 / 换了一份）：文件已经按「我看到的那份 + 这一勾」写好了，
+         面板就不由这里改了——它是文件键的话下一拍文件刷新会读到；不然提示一声。 */
+      const mtime = sent.data !== null && typeof sent.data.mtime === 'number' && sent.data.mtime > 0 ? sent.data.mtime : 0
+      if (mtime > 0) {
+        if (runtime.docWrote === undefined) runtime.docWrote = {}
+        runtime.docWrote[stampKey] = mtime
+      }
+      if (sameNow(docForSession(sessionId)) !== true) {
+        commit({ reanchorHint: '已经勾上并存进文件；面板这会儿换了内容，稍后会显示最新的' })
+        return 'ok'
+      }
+      const key = typeof doc.key === 'string' ? doc.key : ''
+      const fileBacked = key.indexOf('file:') === 0
+      /* 库里那条跟着换（0.138.1 的教训：只换面板不换库，「库对齐」会把旧的换回来）。 */
+      const entry = key === '' ? undefined : libEntryOf(sessionId, key)
+      if (entry !== undefined && entry !== null) {
+        libCommit(sessionId, { ...libOf(sessionId), [key]: { ...entry, text: plan.source, ...(mtime > 0 ? { mtime } : {}) } })
+      }
+      runtime.docWhy = 'task-toggle'
+      putDoc({
+        ...doc,
+        source: plan.source,
+        blocks: plan.blocks,
+        baseCount: plan.blocks.length,
+        ...(mtime > 0 ? { fileMtime: mtime } : {}),
+        /* 文件键的文档：磁盘和面板现在一致，不标成「本地改过」——标了它就不再跟着磁盘变（AI 接着改清单，面板要跟得上）。
+           聊天键的文档（还没对上文件）：标成本地改过，不然下一拍又被聊天里那块原文盖回去。 */
+        ...(fileBacked ? {} : { local: true, editedAt: Date.now() }),
+      })
+      return 'ok'
+    }
+
     /* ============ 0.138 · B10：文档面板的三段核心逻辑（从 DocPanel 的 effect 里搬出来，函数体原样） ============
        ctx  = 这个面板实例自己的东西：{ sessionId, startedAt, bodyRef, setClasses, setProbe, setCandidate, alive, lastFoundText }
               （Esc 那个只要 { bodyRef, wide }）；
@@ -11366,6 +11559,10 @@ window.__ModuleLoader__.load({
       }
 
       /** 段落右上角的批注标记：有几条、什么状态；点它打开对应线程。 */
+      /* 0.139：点任务项的方框。逻辑都在组件外面的 taskToggleRun 里，这里只把「面板上正画着的那份」递过去。 */
+      const toggleTask = (index) => {
+        void taskToggleRun({ sessionId, doc, index, viewing: viewing !== null, editing })
+      }
       const kidsOf = (block, index, children) => {
         const inBlock = placedMarks.filter(entry => entry.blockIndex === index)
         if (inBlock.length === 0) return children
@@ -11741,10 +11938,29 @@ window.__ModuleLoader__.load({
         if (block.kind === 'code' && typeof block.lang === 'string' && block.lang !== '') liAttrs['data-lang'] = block.lang
         /* 段落级橙色标记已撤：用户实测「整段发橙」观感不好，失效只靠右上角角标表达。 */
         const staleAttrs = {}
+        /* 0.139：任务项的方框是个能点的按钮，排在这一行的最前面。里面没有文字（符号用 CSS 画），所以这一行的 DOM 文本
+           还是 block.text，划句偏移不变；按钮自己不可选、按下时不动现有选区，行里的字照常能划。历史版里也画，点了会提示不能勾。 */
+        const taskBox = block.kind === 'li' && (block.task === 'open' || block.task === 'done')
+          ? h('button', {
+            key: 'task',
+            type: 'button',
+            className: 'dsha-task-box',
+            'data-dsha-task': String(index),
+            'data-state': block.task,
+            'aria-pressed': block.task === 'done' ? 'true' : 'false',
+            'aria-label': block.task === 'done' ? '已完成，点一下改回未完成' : '未完成，点一下记为完成',
+            title: block.task === 'done' ? '已完成 · 点一下改回未完成' : '点一下记为完成',
+            onMouseDown: (event) => { event.preventDefault(); event.stopPropagation() },
+            onMouseUp: (event) => { event.stopPropagation() },
+            onClick: (event) => { event.preventDefault(); event.stopPropagation(); toggleTask(index) },
+          })
+          : null
+        if (taskBox !== null) liAttrs['data-task-box'] = '1'
+        const lineKids = taskBox === null ? children : [taskBox, ...children]
         if (readOnly) {
-          return h(tag, { key: 'v' + String(index), className: 'dsha-doc-' + block.kind, ...liAttrs, ...staleAttrs }, children)
+          return h(tag, { key: 'v' + String(index), className: 'dsha-doc-' + block.kind, ...liAttrs, ...staleAttrs }, lineKids)
         }
-        return h(tag, { key: 'b' + String(index), 'data-block': String(index), className: 'dsha-doc-' + block.kind, ...liAttrs, ...staleAttrs }, kidsOf(block, index, children))
+        return h(tag, { key: 'b' + String(index), 'data-block': String(index), className: 'dsha-doc-' + block.kind, ...liAttrs, ...staleAttrs }, kidsOf(block, index, lineKids))
       }
 
       return h('div', {
@@ -12917,7 +13133,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
