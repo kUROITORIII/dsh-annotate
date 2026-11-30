@@ -205,12 +205,14 @@ window.__ModuleLoader__.load({
 .dsha-task-box:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
 .dsha-task-box[data-busy="1"]{opacity:.45;cursor:progress}
 .dsha-doc-li[data-task="done"]{color:var(--dsw-alias-label-secondary);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dsw-alias-label-secondary) 70%,transparent)}
-.dsha-doc-li[data-depth="1"]{margin-left:18px}
-.dsha-doc-li[data-depth="2"]{margin-left:36px}
-.dsha-doc-li[data-depth="3"]{margin-left:54px}
-.dsha-doc-li[data-depth="4"]{margin-left:72px}
-.dsha-doc-li[data-depth="5"]{margin-left:90px}
-.dsha-doc-li[data-depth="6"]{margin-left:108px}
+/* 0.139.2：每个列表项本来就有 20px 的左边距（.dsha-doc-body li）。这里以前写的是 18px × 层数——它是**替换**那 20px，不是加上去：
+   第 1 层子项成了 18px，比顶层的 20px 还靠左 2px，嵌套根本看不出来。现在是 20px + 每层 1.5em。 */
+.dsha-doc-li[data-depth="1"]{margin-left:calc(20px + 1.5em)}
+.dsha-doc-li[data-depth="2"]{margin-left:calc(20px + 3em)}
+.dsha-doc-li[data-depth="3"]{margin-left:calc(20px + 4.5em)}
+.dsha-doc-li[data-depth="4"]{margin-left:calc(20px + 6em)}
+.dsha-doc-li[data-depth="5"]{margin-left:calc(20px + 7.5em)}
+.dsha-doc-li[data-depth="6"]{margin-left:calc(20px + 9em)}
 .dsha-doc-code{position:relative}
 .dsha-doc-code[data-lang]::before{content:attr(data-lang);position:absolute;right:8px;top:4px;
   font-size:10.5px;color:var(--dsw-alias-label-secondary);opacity:.85;letter-spacing:.02em}
@@ -6887,7 +6889,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.139.1'
+    const PLUGIN_VERSION = '0.139.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
