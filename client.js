@@ -1800,6 +1800,27 @@ window.__ModuleLoader__.load({
       } catch (error) { /* 忽略 */ }
     }
 
+    /** 0.139.1 · 诊断用：这份文档里任务项的数目，写进「换文档」日志（没有任务项就是空串）。面板上画的和磁盘对不对得上，拿它对账。 */
+    function taskCountsText(blocks) {
+      let open = 0
+      let done = 0
+      for (const block of (Array.isArray(blocks) ? blocks : [])) {
+        if (block === null || block === undefined || block.kind !== 'li') continue
+        if (block.task === 'open') open += 1
+        else if (block.task === 'done') done += 1
+      }
+      return open + done === 0 ? '' : ' 任务=未完成' + String(open) + '/完成' + String(done)
+    }
+
+    /** 0.139.1 · 诊断用：文件刷新这一次为什么重取 / 为什么跳过（纯函数，和 shouldReloadFile 的判断一一对应）。 */
+    function fileRefreshWhy(file, current, docEditing) {
+      if (shouldReloadFile(file, current, docEditing) === true) return '重取'
+      if (file === null || file === undefined || file.ok !== true || typeof file.text !== 'string' || file.text === '') return '跳过：没读到正文'
+      if (docEditing === true) return '跳过：正在编辑'
+      if (current !== null && current !== undefined && current.local === true) return '跳过：面板里这份本地改过'
+      return '跳过：内容和面板一样'
+    }
+
     function putDoc(next, extra) {
       /* 0.112：没有会话 id 的文档一律不收。sid 只能由来源（聊天扫描 / 磁盘目录 / 库桶）给出，
          这里不补、不猜 —— 以前「没 sid 就认领给当前会话」正是串会话的入口之一。 */
@@ -1821,7 +1842,7 @@ window.__ModuleLoader__.load({
       /* 0.113.3 诊断：谁把当前文档换成了什么。只记键与标题，不记正文。 */
       try {
         const prevKey = state.doc !== null && state.doc !== undefined && typeof state.doc.key === 'string' ? state.doc.key : '-'
-        logLine('换文档 why=' + why + ' 新=' + String(next.key || '-') + ' (' + String(next.title || '-') + ') 旧=' + prevKey)
+        logLine('换文档 why=' + why + ' 新=' + String(next.key || '-') + ' (' + String(next.title || '-') + ') 旧=' + prevKey + taskCountsText(next.blocks))
       } catch (error) { /* 忽略 */ }
       logDocSwitch(why, next)
       {
@@ -2991,6 +3012,17 @@ window.__ModuleLoader__.load({
         const seenBefore = runtime.fileSeenMtime[seenKey] || 0
         const seen = mtime <= seenBefore
         if (mtime > 0) runtime.fileSeenMtime[seenKey] = Math.max(seenBefore, mtime)
+        /* 0.139.1 · 诊断：这一次查到了什么、怎么判的。只在「版本戳或判定」和上次不一样时记一行，不刷屏。 */
+        {
+          const grace = seen && Date.now() - docChatTouchedAt < 4000
+          const why = grace ? '跳过：刚从聊天采纳（宽限 4 秒，下一拍再看）' : fileRefreshWhy(one, current, state.docEditing)
+          const note = String(mtime) + '|' + why
+          if (runtime.refreshNoted === undefined) runtime.refreshNoted = {}
+          if (runtime.refreshNoted[seenKey] !== note) {
+            runtime.refreshNoted[seenKey] = note
+            try { logLine('刷新 检查 [' + sessionTail(sessionId) + '] ' + String(one.file === undefined ? '' : one.file) + ' mtime=' + String(Math.round(mtime)) + ' 见过=' + (seen ? '是' : '否') + ' 判定=' + why) } catch (error) { /* 忽略 */ }
+          }
+        }
         /* 宽限只挡「没有新写盘」的旧内容，不挡真正的更新。 */
         if (seen && Date.now() - docChatTouchedAt < 4000) return
         if (shouldReloadFile(one, current, state.docEditing) !== true) return
@@ -13153,7 +13185,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
