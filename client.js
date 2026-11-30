@@ -1876,7 +1876,7 @@ window.__ModuleLoader__.load({
 
     /** 提醒的那句话（纯函数）。 */
     function reviewNoticeText(title, grown, open) {
-      const name = typeof title === 'string' && title !== '' ? '《' + title + '》' : '这份文档'
+      const name = typeof title === 'string' && title.replace(/\.md$/iu, '') !== '' ? '《' + title.replace(/\.md$/iu, '') + '》' : '这份文档'
       return name + '的「等你检查」多了 ' + String(grown) + ' 项，现在有 ' + String(open) + ' 项没勾'
     }
 
@@ -2475,12 +2475,15 @@ window.__ModuleLoader__.load({
      * 0.138.1 · 纯函数：文档清单里哪一条是「面板上正显示的那份」，返回它的键（没有就空串）。
      * 以前清单默认「按时间排第一的那条 = 面板显示的那份」，点它就只是退出历史视图。两者不是一回事时
      * （真机：排第一的是早年跨会话留下的聊天键条目，面板显示的是另一份文件），点第一行等于什么都没做、也没有提示。
-     * - 面板上没有文档 / 是 txt、csv 这类文件：按老规矩认排第一的那条（点它 = 回到最新那份 md）；
+     * - 面板上没有文档：按老规矩认排第一的那条（面板这时由库兜底显示的就是它）；
+     * - 面板上是 txt / csv / xlsx 这类文件（0.140.1）：清单里**没有哪一条是当前这份**，返回空串。以前也认排第一的那条，
+     *   于是在表格视图里点排第一的那份 md，被当成「就是当前这份」、什么都不做，屏幕上还是那张表（真机：连点三次没反应）；
      * - 否则先按键找；找不到再按文件名、再按标题找（聊天键的当前文档落盘后，清单里只留同名的文件条目）。
      */
     function navCurrentKey(doc, docs) {
       const list = Array.isArray(docs) ? docs : []
-      if (doc === null || doc === undefined || isFileDoc(doc)) return list.length === 0 ? '' : String(list[0].key)
+      if (isFileDoc(doc)) return ''
+      if (doc === null || doc === undefined) return list.length === 0 ? '' : String(list[0].key)
       const key = typeof doc.key === 'string' ? doc.key : ''
       if (key !== '' && list.some(entry => entry.key === key)) return key
       const fileName = typeof doc.fileName === 'string' && doc.fileName !== '' ? doc.fileName : fileNameOfKey(key)
@@ -7012,7 +7015,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.140.0'
+    const PLUGIN_VERSION = '0.140.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
