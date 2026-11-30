@@ -2500,6 +2500,26 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 0.140.2 · 纯函数：`/annotate-file/list` 的回包 → 「其它文件」那一段要画的条目，和（没拿到时的）原因。
+     * 以前没拿到（宿主回了错误、连不上）就当成「一个都没有」，那一段整个不画——表格 / Word / PPT 没有入口，而且没有任何提示。
+     * @returns {{ items: { file: string, kind: string, supported: boolean, mtime: number }[], fail: string }}
+     */
+    function extraFilesOf(listed) {
+      if (listed === null || listed === undefined) return { items: [], fail: '连不上宿主' }
+      if (listed.ok !== true || Array.isArray(listed.items) !== true) {
+        return { items: [], fail: String(typeof listed.reason === 'string' && listed.reason !== '' ? listed.reason : '宿主没有返回清单') }
+      }
+      const items = listed.items.map(item => ({
+        file: String(item === null || item === undefined || item.file === undefined ? '' : item.file),
+        kind: String(item === null || item === undefined || item.kind === undefined ? '' : item.kind),
+        supported: item !== null && item !== undefined && item.supported === true,
+        mtime: item === null || item === undefined ? 0 : (Number(item.mtime) || 0),
+      /* 0.118.1：`.bak` / `~$` / `.tmp` 不列（宿主也过滤了，这里双保险）。 */
+      })).filter(item => item.file !== '' && /\.bak$|\.tmp$|^~\$/u.test(item.file) !== true)
+      return { items, fail: '' }
+    }
+
+    /**
      * 0.139.3 · 纯函数：清单里这一条如果是**本会话目录里的 Markdown 文件**，返回文件名（带 .md）；否则空串。
      * 点这样的条目是「把这份文件打开成当前文档」（能勾、能改、跟着磁盘变），不是只读看一眼库里存的那份。
      * 聊天键的条目、别的会话目录的条目没有文件可开，仍然只读显示。
@@ -7015,7 +7035,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.140.1'
+    const PLUGIN_VERSION = '0.140.2'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10859,6 +10879,8 @@ window.__ModuleLoader__.load({
       /* 0.115：本会话目录里的非 md 文件（txt / 代码 / csv / 不支持的类型），列在文档清单下面。
          只读清单、不进文档库：库与写穿规则只管 Markdown（第 2 节那十条不动）。 */
       const [extraFiles, setExtraFiles] = React.useState([])
+      /* 0.140.2：「其它文件」的清单没拿到时的原因（拿到了就是空串）。 */
+      const [extraFail, setExtraFail] = React.useState('')
       /* 0.116：表格文件的「导出」是个下拉（批注.csv / 改后.xlsx）；md 文档仍是一键复制。 */
       const [exportOpen, setExportOpen] = React.useState(false)
       /* 0.126 · UI ①：工具栏窄了（< TOOLBAR_NARROW_PX）就把 A-/A+/放大/重生成 收进「⋯」，
@@ -10902,20 +10924,20 @@ window.__ModuleLoader__.load({
         if (!open || typeof sessionId !== 'string' || sessionId === '') return undefined
         let alive = true
         void (async () => {
+          let got = { items: [], fail: '连不上宿主' }
           try {
-            const listed = await fetch('/annotate-file/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json())
-            if (!alive) return
-            const items = listed !== null && listed !== undefined && listed.ok === true && Array.isArray(listed.items) ? listed.items : []
-            setExtraFiles(items.map(item => ({
-              file: String(item.file === undefined ? '' : item.file),
-              kind: String(item.kind === undefined ? '' : item.kind),
-              supported: item.supported === true,
-              mtime: Number(item.mtime) || 0,
-            /* 0.118.1：`.bak` / `~$` / `.tmp` 不列（宿主也过滤了，这里双保险）。 */
-            })).filter(item => item.file !== '' && /\.bak$|\.tmp$|^~\$/u.test(item.file) !== true))
+            got = extraFilesOf(await fetch('/annotate-file/list?sid=' + encodeURIComponent(sessionId)).then(response => response.json()))
           } catch (error) {
-            if (alive) setExtraFiles([])
+            got = { items: [], fail: '连不上宿主（' + String(error && error.message ? error.message : error) + '）' }
           }
+          if (!alive) return
+          setExtraFiles(got.items)
+          setExtraFail(got.fail)
+          /* 0.140.2：没拿到就记一行；每次打开下拉也记一行里面有什么——「那一段到底画没画」不用再靠截图猜。 */
+          try {
+            if (got.fail !== '') logLine('其它文件 取清单失败 [' + sessionTail(sessionId) + '] ' + got.fail)
+            if (navOpen) logLine('清单 打开 [' + sessionTail(sessionId) + '] 文档 ' + String(groups.length) + ' 组 / ' + String(docs.length) + ' 条，其它文件 ' + (got.fail !== '' ? '没拿到' : String(got.items.length) + ' 个'))
+          } catch (error) { /* 忽略 */ }
         })()
         return () => { alive = false }
       }, [open, sessionId, navOpen])
@@ -12336,6 +12358,17 @@ window.__ModuleLoader__.load({
                       : null)
                 }),
                 /* 0.115：本会话目录里的其它文件（txt / 代码 / csv；xlsx 等列出来但提示暂不支持预览）。 */
+                /* 0.140.2：清单没拿到 → 这一段照样画出来，说明原因（以前整段不画，像是没有这个功能）。 */
+                extraFail === ''
+                  ? null
+                  : h('div', { key: 'sep-files-fail', className: 'dsha-nav-sep' }),
+                extraFail === ''
+                  ? null
+                  : h('div', { key: 'lbl-files-fail', className: 'dsha-nav-label' }, '其它文件'),
+                extraFail === ''
+                  ? null
+                  : h('div', { key: 'files-fail', className: 'dsha-nav-item', role: 'status', title: extraFail, style: { cursor: 'default' } },
+                    h('span', null, '没读到其它文件的清单（' + extraFail + '）。关掉再打开这个下拉会重试')),
                 extraFiles.length === 0
                   ? null
                   : h('div', { key: 'sep-files', className: 'dsha-nav-sep' }),
@@ -13356,7 +13389,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, navRowFile, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, reviewPending, reviewBadge, reviewGrowth, reviewNoticeText, reviewWatch, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, navRowFile, extraFilesOf, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, reviewPending, reviewBadge, reviewGrowth, reviewNoticeText, reviewWatch, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

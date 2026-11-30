@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.140.1，已提交，等 DSH 会话真机验收后发布**（表格视图里点清单没反应）。上一个发布的是 **0.140.0**（`v0.140.0` → 171d4fb，「等你检查 N」徽标 + 提醒）；0.139.0 是可点清单（计划 `docs/PLAN-0.139-checklist.md`）。替用户定的事：`docs/DECISIONS-0.138.md` D1–D42、`docs/DECISIONS-0.139.md` D43–D55、`docs/DECISIONS-0.140.md` D56–D62，都等用户核对。 |
+| 版本 | **0.140.2，已提交，等 DSH 会话真机验收后发布**（「其它文件」的清单没拿到时不再悄悄不画；打开下拉记日志）。上一个发布的是 **0.140.1**（`v0.140.1` → 78bb20f）；0.140.0 是「等你检查 N」徽标 + 提醒，0.139.0 是可点清单（计划 `docs/PLAN-0.139-checklist.md`）。替用户定的事：`docs/DECISIONS-0.138.md` D1–D42、`docs/DECISIONS-0.139.md` D43–D55、`docs/DECISIONS-0.140.md` D56–D62，都等用户核对。 |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **1139/1139** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **1145/1145** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
