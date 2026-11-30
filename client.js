@@ -513,6 +513,11 @@ window.__ModuleLoader__.load({
 .dsha-doc-bar .dsha-nav>.dsha-mini:first-child{flex:0 1 auto;min-width:0;max-width:100%;
   color:var(--dsw-alias-label-primary);font-weight:500}
 .dsha-doc-bar .dsha-doc-count{color:var(--dsw-alias-label-secondary);font-weight:400}
+/* 0.140：「等你检查 N」。有没勾的项时是醒目的橙色；都勾完了（N=0）变成不起眼的灰色。 */
+.dsha-doc-bar .dsha-review-badge{flex:none;position:relative;z-index:96;border:0;border-radius:999px;padding:2px 9px;font:inherit;font-size:12px;line-height:1.5;cursor:pointer;white-space:nowrap;
+  color:#ff9d4d;background:color-mix(in srgb,#ff8c32 18%,transparent)}
+.dsha-doc-bar .dsha-review-badge:hover{background:color-mix(in srgb,#ff8c32 28%,transparent)}
+.dsha-doc-bar .dsha-review-badge[data-open="0"]{color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}
 .dsha-doc-bar .dsha-doc-file{flex:0 1 auto;min-width:0;max-width:260px;height:auto;font-size:12px;opacity:1;
   color:var(--dsw-alias-label-primary);font-family:inherit}
 .dsha-doc-bar .dsha-doc-caret{font-size:10px;opacity:.6}
@@ -1805,6 +1810,104 @@ window.__ModuleLoader__.load({
       } catch (error) { /* 忽略 */ }
     }
 
+    /* ============ 0.140：「等你检查」——长任务交接账本里，要用户看的那一节 ============ */
+
+    /** 一个标题是不是「等你检查」那一节：标题文字就是这四个字，后面可以跟空格、括号、冒号之类（「等你检查（3）」「等你检查：」也认）。只认这一个写法，不可配置。 */
+    const REVIEW_HEADING = /^等你检查(?:$|[\s:：(（\[【·\-—、，,])/u
+
+    /**
+     * 纯函数：数「等你检查」这一节里的任务项。
+     * - 这一节 = 从这个标题开始，到下一个**同级或更高级**的标题为止（里面的小标题、缩进的子项都算在内）；
+     * - 文档里有不止一个这样的标题就加在一起；
+     * - at = 第一个这样的标题是第几块（点徽标跳过去用），没有这一节就是 -1。
+     * @returns {{ has: boolean, open: number, done: number, at: number }}
+     */
+    function reviewPending(blocks) {
+      const out = { has: false, open: 0, done: 0, at: -1 }
+      let level = 0
+      const list = Array.isArray(blocks) ? blocks : []
+      for (let i = 0; i < list.length; i += 1) {
+        const block = list[i]
+        if (block === null || block === undefined) continue
+        const heading = /^h([1-6])$/u.exec(String(block.kind))
+        if (heading !== null) {
+          const depth = Number(heading[1])
+          if (REVIEW_HEADING.test(String(block.text === undefined ? '' : block.text).trim())) {
+            level = depth
+            out.has = true
+            if (out.at < 0) out.at = i
+          } else if (level > 0 && depth <= level) {
+            level = 0
+          }
+          continue
+        }
+        if (level > 0 && block.kind === 'li') {
+          if (block.task === 'open') out.open += 1
+          else if (block.task === 'done') out.done += 1
+        }
+      }
+      return out
+    }
+
+    /** 徽标上的字和悬停说明（纯函数）；没有这一节就是 null。 */
+    function reviewBadge(pending) {
+      if (pending === null || pending === undefined || pending.has !== true) return null
+      return {
+        text: '等你检查 ' + String(pending.open),
+        title: pending.open === 0
+          ? '「等你检查」这一节的 ' + String(pending.done) + ' 项都勾过了 · 点一下跳到这一节'
+          : '「等你检查」这一节还有 ' + String(pending.open) + ' 项没勾（已勾 ' + String(pending.done) + ' 项）· 点一下跳到这一节',
+      }
+    }
+
+    /** 哪些「换文档」的原因算「内容是从外面来的」（AI 用工具改了文件、聊天里重发了一版）。用户自己勾、自己编辑不算。 */
+    const REVIEW_OUTSIDE_WHY = ['file-refresh', 'repair', 'library-sync', 'chat-adopt']
+
+    /**
+     * 纯函数：这次要不要提醒「等你检查多了几项」。
+     * before = 这份文档上一次记下的未勾数（这次启动后头一回见到它就是 undefined）；pending = 现在的；why = 这次换文档的原因。
+     * 只在「同一份文档、见过、未勾数变大、内容是从外面来的」时提醒；返回多了几项（不提醒就是 0）。
+     */
+    function reviewGrowth(before, pending, why) {
+      if (typeof before !== 'number' || pending === null || pending === undefined || pending.has !== true) return 0
+      if (REVIEW_OUTSIDE_WHY.indexOf(String(why)) < 0) return 0
+      return pending.open > before ? pending.open - before : 0
+    }
+
+    /** 提醒的那句话（纯函数）。 */
+    function reviewNoticeText(title, grown, open) {
+      const name = typeof title === 'string' && title !== '' ? '《' + title + '》' : '这份文档'
+      return name + '的「等你检查」多了 ' + String(grown) + ' 项，现在有 ' + String(open) + ' 项没勾'
+    }
+
+    /**
+     * 每次换文档之后跑一下：记下这份文档「等你检查」的未勾数；从外面来的改动让它变大了，就在文档面板上提醒一次（docNotice）。
+     * 不滚动、不展开、不发系统通知。用户勾了一项之后，还挂着的那条提醒顺手撤掉。
+     * @returns {number} 这次提醒多了几项（没提醒就是 0），断言用
+     */
+    function reviewWatch(next, why, commitFn) {
+      const say = typeof commitFn === 'function' ? commitFn : commit
+      if (next === null || next === undefined || typeof next.sid !== 'string' || next.sid === '' || isFileDoc(next)) return 0
+      if (runtime.reviewSeen === undefined) runtime.reviewSeen = {}
+      const slot = next.sid + '|' + String(next.key === undefined ? '' : next.key)
+      const pending = reviewPending(next.blocks)
+      const before = runtime.reviewSeen[slot]
+      if (pending.has) runtime.reviewSeen[slot] = pending.open
+      else delete runtime.reviewSeen[slot]
+      const grown = reviewGrowth(before, pending, why)
+      if (grown > 0) {
+        runtime.reviewNotice = reviewNoticeText(next.title, grown, pending.open)
+        try { logLine('等你检查 提醒 [' + sessionTail(next.sid) + '] ' + String(next.key || '-') + ' ' + String(before) + ' → ' + String(pending.open) + ' why=' + String(why)) } catch (error) { /* 忽略 */ }
+        say({ docNotice: runtime.reviewNotice })
+        return grown
+      }
+      if (why === 'task-toggle' && typeof runtime.reviewNotice === 'string' && runtime.reviewNotice !== '' && state.docNotice === runtime.reviewNotice) {
+        runtime.reviewNotice = ''
+        say({ docNotice: '' })
+      }
+      return 0
+    }
+
     /** 0.139.1 · 诊断用：这份文档里任务项的数目，写进「换文档」日志（没有任务项就是空串）。面板上画的和磁盘对不对得上，拿它对账。 */
     function taskCountsText(blocks) {
       let open = 0
@@ -1865,6 +1968,8 @@ window.__ModuleLoader__.load({
       }
       schedulePersist()
       scheduleDocFile(next)
+      /* 0.140：「等你检查」多了几项的提醒（只看从外面来的改动）。 */
+      try { reviewWatch(next, why) } catch (error) { /* 提醒出错不能挡住换文档 */ }
     }
 
     /* ---------------- 文档落文件（方案 B′ 第①步） ---------------- */
@@ -6907,7 +7012,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.139.3'
+    const PLUGIN_VERSION = '0.140.0'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -12133,6 +12238,27 @@ window.__ModuleLoader__.load({
               'data-dsha-drawer-toggle': '1',
               onClick: () => commit({ docDrawer: state.docDrawer === true ? false : true }),
             }, '✎ 批注 ' + String(marks.length)),
+            /* 0.140：「等你检查 N」——眼前这份文档里那一节还有几项没勾（只读视图里数的是眼前那一份）。没有那一节就不画。
+               点一下跳到那一节（用户自己点的才跳；内容变了不会自己滚）。 */
+            (() => {
+              const pending = reviewPending(viewing === null ? blocks : viewBlocks)
+              const badge = reviewBadge(pending)
+              if (badge === null) return null
+              return h('button', {
+                type: 'button',
+                className: 'dsha-review-badge',
+                'data-open': pending.open === 0 ? '0' : '1',
+                title: badge.title,
+                onClick: () => {
+                  try {
+                    const body = bodyRef.current
+                    const target = body === null || body === undefined ? null
+                      : (viewing === null ? body.querySelector('[data-block="' + String(pending.at) + '"]') : body.querySelectorAll('h1,h2,h3,h4,h5,h6')[viewBlocks.slice(0, pending.at).filter(one => /^h[1-6]$/u.test(String(one.kind))).length])
+                    if (target !== null && target !== undefined) target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+                  } catch (error) { /* 跳不过去就算了 */ }
+                },
+              }, badge.text)
+            })(),
             navOpen
               ? h('div', { className: 'dsha-nav-menu' },
                 /* 0.126 · UI ①b：分节标题（文档 / 其它文件 / 设置），一眼看出下拉里有几类东西。 */
@@ -13227,7 +13353,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, navRowFile, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, navRowFile, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, reviewPending, reviewBadge, reviewGrowth, reviewNoticeText, reviewWatch, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */

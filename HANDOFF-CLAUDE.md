@@ -11,9 +11,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | **0.139.3，已提交，等 DSH 会话真机验收后发布**（勾不上的提示放进文档面板；清单里点本会话的另一份 md 文件 = 真的打开）。上一个发布的是 **0.139.2**（`v0.139.2` → 5140cc8）；0.139.0 是可点清单（计划 `docs/PLAN-0.139-checklist.md`）。替用户定的事：`docs/DECISIONS-0.138.md` D1–D42、`docs/DECISIONS-0.139.md` D43–D55，都等用户核对。 |
+| 版本 | **0.140.0，已提交，等 DSH 会话真机验收后发布**（「等你检查 N」徽标 + AI 加了待检查项时提醒）。上一个发布的是 **0.139.3**（`v0.139.3` → b0098f5）；0.139.0 是可点清单（计划 `docs/PLAN-0.139-checklist.md`）。替用户定的事：`docs/DECISIONS-0.138.md` D1–D42、`docs/DECISIONS-0.139.md` D43–D55、`docs/DECISIONS-0.140.md` D56–D62，都等用户核对。 |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **1113/1113** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **1135/1135** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 
@@ -33,6 +33,7 @@
 - **多实例是这一轮两个 bug 的同一个根子**：DSH 侧栏为去过的会话各留一个文档页签实例，它们都在看 document 级的东西，一个是聊天区（0.136.5 修），一个是 mouseup（0.136.6 修）。以后凡是在 document 上挂监听、或者读 document 级 DOM 的代码，都要先问一句：藏着的实例也会这么做吗？
 - **0.138 批次 2 之后的规矩**：藏着的实例整拍不跑（`tick` 开头判 `elementShown`，`beat` 用 `panelBeat` 决定 hidden / resume / steady）。「我的当前文档」一律用 `docForSession(sessionId)`，不要直接读 `state.doc`（它可能是别的会话的）。「正在看哪份历史版」用 `docViewOf(sid)` / `pickOf(sid)` / `viewPatch(sid, view)`，全局的 `docPick` / `docView` 已经不用了。**新写函数前先搜一下有没有重名**：同一个作用域里后定义的会悄悄顶掉先定义的（有断言守着）。
 - **0.138 · B10 之后**：面板的核心逻辑在组件外面——`panelLoad` / `panelAdoptFromLibrary` / `panelTick` / `panelEscape`，签名是 `(ctx, deps)`，`deps` 不传就用 `PANEL_DEPS`。改这几段时：新用到的「会碰 DOM / 网络 / 全局状态」的函数要加进 `PANEL_DEPS` 并从 `deps` 里解构；不要引用 `DocPanel` 里的名字（有断言守着）。测它们：要隔离场景就按函数名切出来配假的 `state`；要测接线就直接调 `t.panelTick(ctx, 假 deps)`。
+- **0.140 · 等你检查**：`reviewPending(blocks)` 数那一节的未勾项；`reviewWatch(next, why)` 挂在 `putDoc` 末尾，靠 `runtime.docWhy` 分辨「从外面来的改动」（名单 `REVIEW_OUTSIDE_WHY`）。**新加一条会调 `putDoc` 的路时，记得想一下它的 `docWhy` 该不该进这个名单**；不设 `docWhy` 的（记成 unknown）一律不提醒。
 - **提示放哪儿**：文档面板里的操作，结果写 `docNotice`（文档正文上方那一条）；`reanchorHint` 只画在批注面板里，批注面板没开就看不到（0.139.3 的教训）。
 - **0.139 · 可点清单**：逻辑在组件外面——`planTaskToggle(source, blocks, index, parse)`（纯函数，算新全文并核对）、`taskToggleRun(ctx, deps)`（写盘成功后才 `putDoc`，`deps` 不传就用 `TASK_DEPS`）。任务项的方框是**没有文字的按钮**（符号用 CSS 画）：往任务项这一行里加任何带文字的 DOM 都会让划句偏移错位。改「磁盘上的内容进面板」的任何一条路时，记得库里那条要一起换（0.138.1 F2 的教训）；测磁盘变化要包含「字节数不变」的例子。
 - **`reactionAction` 配置项**：0.137.0 加上了（send 默认 / insert，Ctrl+点击永远 insert；设置页只在宿主认得这个字段时显示、才写）。设置表单在 **DSH「插件」页 → annotate 这一行 → 「配置」**（槽位 `plugins.row.config`，键 `<包名>#annotate`），不在「设置 → 内置插件」的详情卡里，也不在面板「N 份 ▾ → 设置」里（那里只有行内代码灰底一行）。真机已确认：这一行在「文档停靠在右侧栏」之后、「划句表情」之前，默认不勾（= send）。聊天里的表情条 Ctrl+点击以前照样发送，0.137.0 一起修了。
