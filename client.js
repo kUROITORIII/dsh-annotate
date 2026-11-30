@@ -2316,6 +2316,36 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /**
+     * 0.138.1 · 纯函数：文档清单里哪一条是「面板上正显示的那份」，返回它的键（没有就空串）。
+     * 以前清单默认「按时间排第一的那条 = 面板显示的那份」，点它就只是退出历史视图。两者不是一回事时
+     * （真机：排第一的是早年跨会话留下的聊天键条目，面板显示的是另一份文件），点第一行等于什么都没做、也没有提示。
+     * - 面板上没有文档 / 是 txt、csv 这类文件：按老规矩认排第一的那条（点它 = 回到最新那份 md）；
+     * - 否则先按键找；找不到再按文件名、再按标题找（聊天键的当前文档落盘后，清单里只留同名的文件条目）。
+     */
+    function navCurrentKey(doc, docs) {
+      const list = Array.isArray(docs) ? docs : []
+      if (doc === null || doc === undefined || isFileDoc(doc)) return list.length === 0 ? '' : String(list[0].key)
+      const key = typeof doc.key === 'string' ? doc.key : ''
+      if (key !== '' && list.some(entry => entry.key === key)) return key
+      const fileName = typeof doc.fileName === 'string' && doc.fileName !== '' ? doc.fileName : fileNameOfKey(key)
+      if (fileName !== '') {
+        const byFile = list.find(entry => fileNameOfKey(entry.key) === fileName)
+        if (byFile !== undefined) return String(byFile.key)
+      }
+      const title = typeof doc.title === 'string' ? doc.title : ''
+      if (title !== '') {
+        const byTitle = list.find(entry => String(entry.title === undefined ? '' : entry.title) === title)
+        if (byTitle !== undefined) return String(byTitle.key)
+      }
+      return ''
+    }
+
+    /** 0.138.1 · 纯函数：点清单的一行该做什么。'current' = 就是正显示的那份，退出历史视图即可；'view' = 把这一份的正文拿出来只读看。 */
+    function navRowAction(rowKey, currentKey) {
+      return typeof rowKey === 'string' && rowKey !== '' && rowKey === currentKey ? 'current' : 'view'
+    }
+
     /** UTF-8 字节数（浏览器与 Node 的行为一致）。 */
     function textBytes(text) {
       if (typeof text !== 'string' || text === '') return 0
@@ -6765,7 +6795,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.138.0'
+    const PLUGIN_VERSION = '0.138.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -11775,8 +11805,9 @@ window.__ModuleLoader__.load({
                 h('div', { key: 'lbl-docs', className: 'dsha-nav-label' }, '本会话文档', h('span', { className: 'dsha-nav-label-n' }, String(groups.length))),
                 groups.map((group) => {
                   const newest = group.versions[0]
-                  const latestKey = docs.length === 0 ? '' : docs[0].key
-                  const active = (pick === '' && newest.key === latestKey)
+                  /* 0.138.1：「这一行是不是面板正显示的那份」跟着面板走（navCurrentKey），不再认「按时间排第一的那条」。 */
+                  const currentKey = navCurrentKey(doc, docs)
+                  const active = (pick === '' && newest.key === currentKey)
                     || group.versions.some(entry => entry.key === pick)
                   const expanded = openGroup === group.title && group.versions.length > 1
                   return h('div', { key: group.title, className: 'dsha-nav-group' },
@@ -11786,7 +11817,7 @@ window.__ModuleLoader__.load({
                       onClick: () => {
                         /* 0.115：正看着 txt/csv 时点「最新」那份 md，要把文件视图放下，由库兜底显示最新 md。 */
                         const leaveFile = isFileDoc(state.doc) ? { doc: null } : {}
-                        commit(newest.key === latestKey
+                        commit(navRowAction(newest.key, currentKey) === 'current'
                           ? { ...viewPatch(sessionId, null), ...leaveFile }
                           : viewPatch(sessionId, { key: newest.key, text: newest.text, title: group.title, sid: sessionId }), true)
                         setNavOpen(false)
@@ -11807,8 +11838,8 @@ window.__ModuleLoader__.load({
                       group.versions.length > 1
                         ? h('span', { className: 'dsha-nav-meta' }, String(group.versions.length) + ' 版')
                         : null,
-                      newest.key === latestKey
-                        ? h('span', { className: 'dsha-nav-badge' }, '最新')
+                      newest.key === currentKey
+                        ? h('span', { className: 'dsha-nav-badge' }, doc === null || doc === undefined || isFileDoc(doc) ? '最新' : '当前')
                         : null),
                     expanded
                       ? group.versions.map((entry, number) => h('div', {
@@ -12849,7 +12880,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
