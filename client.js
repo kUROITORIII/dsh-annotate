@@ -192,14 +192,15 @@ window.__ModuleLoader__.load({
 /* 0.139：任务项的方框是个真按钮（.dsha-task-box，里面没有字，符号用 ::before 画——DOM 文本不多一个字，划句偏移不变）。
    有按钮时 li 自己不再画符号；编辑模式下没有按钮，还是上面两条。完成的任务项：字变灰 + 删除线（按钮是 inline-block，删除线不会划到它身上）。 */
 .dsha-doc-li[data-task-box]::before{content:none}
-.dsha-task-box{display:inline-block;box-sizing:border-box;width:1.25em;height:1.25em;margin:0 .35em 0 0;padding:0;border:0;border-radius:4px;background:transparent;
-  font:inherit;line-height:1.25em;text-align:center;vertical-align:baseline;cursor:pointer;user-select:none;-webkit-user-select:none;text-decoration:none;color:var(--dsw-alias-label-secondary)}
+/* 0.139.1：方框和对勾用边框画，不再用 ☐ / ✓ 这两个字符。字符在字体里的位置各不相同（✓ 明显偏上），和旁边的汉字对不齐；
+   边框画的盒子是 1em 见方，vertical-align 往下沉一点点，中心就落在这一行文字的中心上，换字号也一样。 */
+.dsha-task-box{display:inline-block;box-sizing:border-box;width:1em;height:1em;margin:0 .5em 0 0;padding:0;border:1.5px solid currentColor;border-radius:.22em;background:transparent;
+  font:inherit;line-height:1;vertical-align:-0.06em;cursor:pointer;user-select:none;-webkit-user-select:none;text-decoration:none;color:var(--dsw-alias-label-secondary)}
 .dsha-task-box{position:relative}
 /* 可点的范围比看得见的方框四周各大 6px：方框只有一个字那么大，稍微点偏也算数。 */
 .dsha-task-box::after{content:"";position:absolute;inset:-6px}
-.dsha-task-box::before{content:"☐"}
-.dsha-task-box[data-state="done"]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,var(--dsw-alias-label-primary))}
-.dsha-task-box[data-state="done"]::before{content:"✓"}
+.dsha-task-box[data-state="done"]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,var(--dsw-alias-label-primary));background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent)}
+.dsha-task-box[data-state="done"]::before{content:"";position:absolute;left:50%;top:46%;width:.26em;height:.52em;border:solid currentColor;border-width:0 .13em .13em 0;transform:translate(-50%,-50%) rotate(45deg)}
 .dsha-task-box:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent)}
 .dsha-task-box:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
 .dsha-task-box[data-busy="1"]{opacity:.45;cursor:progress}
@@ -6854,7 +6855,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.139.0'
+    const PLUGIN_VERSION = '0.139.1'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
