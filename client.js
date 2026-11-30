@@ -2303,7 +2303,8 @@ window.__ModuleLoader__.load({
         return
       }
       try { logLine('写盘失败 [' + sessionTail(sid) + '] ' + verdict.kind + ' ' + String(verdict.reason)) } catch (error) { /* 忽略 */ }
-      commit({ reanchorHint: docWriteHint(verdict) })
+      /* 0.139.3：这句也放进文档面板（docNotice）。以前只有批注面板开着才看得到。 */
+      commit({ reanchorHint: docWriteHint(verdict), docNotice: docWriteHint(verdict) })
     }
 
     /** 从磁盘读回本会话最新那份；找不到就返回 null。 */
@@ -2385,6 +2386,20 @@ window.__ModuleLoader__.load({
         if (byTitle !== undefined) return String(byTitle.key)
       }
       return ''
+    }
+
+    /**
+     * 0.139.3 · 纯函数：清单里这一条如果是**本会话目录里的 Markdown 文件**，返回文件名（带 .md）；否则空串。
+     * 点这样的条目是「把这份文件打开成当前文档」（能勾、能改、跟着磁盘变），不是只读看一眼库里存的那份。
+     * 聊天键的条目、别的会话目录的条目没有文件可开，仍然只读显示。
+     */
+    function navRowFile(rowKey, sessionId) {
+      const key = typeof rowKey === 'string' ? rowKey : ''
+      if (typeof sessionId !== 'string' || sessionId === '') return ''
+      const tail = 'file:' + sessionTail(sessionId) + '/'
+      if (key.indexOf(tail) !== 0) return ''
+      const name = key.slice(tail.length)
+      return name !== '' && name.indexOf('/') < 0 && name.indexOf(String.fromCharCode(92)) < 0 && /\.md$/iu.test(name) ? name : ''
     }
 
     /** 0.138.1 · 纯函数：点清单的一行该做什么。'current' = 就是正显示的那份，退出历史视图即可；'view' = 把这一份的正文拿出来只读看。 */
@@ -6889,7 +6904,7 @@ window.__ModuleLoader__.load({
 
     const DOC_PATH = '对话文档'
     /* 文档栏上会显示它：一眼看出跑的是不是刚改的那份客户端。 */
-    const PLUGIN_VERSION = '0.139.2'
+    const PLUGIN_VERSION = '0.139.3'
 
     /** 在聊天流里找最新一份 ```dsh-doc 围栏（助手输出的文档）。 */
     /** 测量包一层（7.2）：真实实现在 scanDocBlocksRaw。 */
@@ -10195,7 +10210,11 @@ window.__ModuleLoader__.load({
       const { parse, post, putDoc, commit, libEntryOf, libOf, libCommit, docForSession, pickOf } = deps === undefined || deps === null ? TASK_DEPS : deps
       const refuse = (kind, reason) => {
         try { logLine('勾选 没勾 [' + sessionTail(sessionId) + '] ' + kind + (reason === undefined ? '' : ' ' + String(reason))) } catch (error) { /* 忽略 */ }
-        commit({ reanchorHint: taskToggleHint(kind, reason) })
+        /* 0.139.3：提示要出现在**文档面板里**（docNotice，正文上方那一条）。以前只写 reanchorHint——它只画在批注面板里，
+           批注面板没开时什么都看不到：真机上用户在只读视图里连点几下，每一下都被拒了，画面上却没有任何反应。 */
+        const text = taskToggleHint(kind, reason)
+        runtime.taskNotice = text
+        commit({ reanchorHint: text, docNotice: text })
         return kind
       }
       /* 每次点击都留一行：真机上「点了没反应」时，靠它分清是没点中按钮，还是点中了但没勾成。 */
@@ -10231,7 +10250,8 @@ window.__ModuleLoader__.load({
       try { logLine('勾选 写成 [' + sessionTail(sessionId) + '] 第 ' + String(plan.line) + ' 行 → ' + plan.to) } catch (error) { /* 忽略 */ }
       if (sameNow(docForSession(sessionId)) !== true) {
         /* 这里不记「我写成功的版本戳」：面板上那份没拿到这次的新原文，记了它下次写盘就会被当成「跟得上磁盘」，把这一勾盖回去。 */
-        commit({ reanchorHint: '已经勾上并存进文件；面板这会儿换了内容，稍后会显示最新的' })
+        runtime.taskNotice = '已经勾上并存进文件；面板这会儿换了内容，稍后会显示最新的'
+        commit({ reanchorHint: runtime.taskNotice, docNotice: runtime.taskNotice })
         return 'ok'
       }
       if (mtime > 0) {
@@ -10245,6 +10265,9 @@ window.__ModuleLoader__.load({
       if (entry !== undefined && entry !== null) {
         libCommit(sessionId, { ...libOf(sessionId), [key]: { ...entry, text: plan.source, ...(mtime > 0 ? { mtime } : {}) } })
       }
+      /* 这次勾上了：上一次「没勾上」的那句提示还挂在面板上的话，撤掉。 */
+      if (typeof runtime.taskNotice === 'string' && runtime.taskNotice !== '' && state.docNotice === runtime.taskNotice) commit({ docNotice: '' })
+      runtime.taskNotice = ''
       runtime.docWhy = 'task-toggle'
       putDoc({
         ...doc,
@@ -12124,9 +12147,18 @@ window.__ModuleLoader__.load({
                       onClick: () => {
                         /* 0.115：正看着 txt/csv 时点「最新」那份 md，要把文件视图放下，由库兜底显示最新 md。 */
                         const leaveFile = isFileDoc(state.doc) ? { doc: null } : {}
-                        commit(navRowAction(newest.key, currentKey) === 'current'
-                          ? { ...viewPatch(sessionId, null), ...leaveFile }
-                          : viewPatch(sessionId, { key: newest.key, text: newest.text, title: group.title, sid: sessionId }), true)
+                        const snapshot = viewPatch(sessionId, { key: newest.key, text: newest.text, title: group.title, sid: sessionId })
+                        const openFile = navRowAction(newest.key, currentKey) === 'current' || state.docEditing === true ? '' : navRowFile(newest.key, sessionId)
+                        if (navRowAction(newest.key, currentKey) === 'current') {
+                          commit({ ...viewPatch(sessionId, null), ...leaveFile }, true)
+                        } else if (openFile !== '') {
+                          /* 0.139.3：点的是本会话目录里的另一份 md 文件 → 真的打开它（成为当前文档：能勾清单、能改、跟着磁盘变）。
+                             以前是只读显示库里存的那份——用户点开另一份清单去勾方框，每一下都被「只读」拒掉。
+                             文件读不到（被挪走了）就退回只读显示库里那份，openSessionFile 会在面板上说明原因。 */
+                          openSessionFile(sessionId, openFile).then((ok) => { if (ok !== true) commit(snapshot, true) }, () => commit(snapshot, true))
+                        } else {
+                          commit(snapshot, true)
+                        }
                         setNavOpen(false)
                       },
                     },
@@ -13187,7 +13219,7 @@ window.__ModuleLoader__.load({
         cellAnnotationsToCsv, cellExportName, isCellAnnotationOf,
         cellSuggestionOf, planXlsxExport, xlsxSkipListCsv, xlsxExportNames, xlsxExportSummary, XLSX_SKIP_REASON, exportEditedXlsx, cellExportVerdict, entryOnDoc,
         runtimeOf: () => runtime,
-        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
+        composePieces, parseInlineRuns, screenDocOf, trimTableSelection, elementShown, reactionInsertLine, insertReactionLine, reactionHowOf, reactionTitleOf, diskWatchStep, diskAutoOpenVerdict, navCurrentKey, navRowAction, navRowFile, librarySyncWins, libStaleByMtime, taskCountsText, fileRefreshWhy, taskOnlyChange, planTaskToggle, taskToggleHint, taskToggleRun, postDocText, TASK_DEPS, docExpectMtime, docWriteVerdict, docWriteHint, docTitleNorm, chatTitleOf, chatBaselineKeys, sessionTail, docViewOf, pickOf, viewPatch, panelBeat, syncDocFences, dockTabWorking, shouldHideFences, tidyVerdict, panelLoad, panelAdoptFromLibrary, panelTick, panelEscape, PANEL_DEPS, sentExpired, trimDocsToBudget, rescueRows, rescuePicks, failureNote, flowTextOf, userAnchorOf, anchorOf, failedSent, fetchDocList, retryHeldWrite, scheduleDocFile, planTableCellWriteBack, tableRowSegments, tableSourceRegions, tableCellAtOffsets, mdCellLocator, tableCellsOf, tablePlainText, blockTextOf, tableRangesByCell, tableDomText, tablePointOffset, tableOfBlockElement, tableEntryOf, TABLE_CELL_SEP, TABLE_ROW_SEP,
         /* 0.120.1：把表格视图也暴露出来，测试里直接渲染一次，防止再出现「辅助函数定义晚于渲染路径」的白屏。 */
         TableView, WorkbookView,
         /* 0.127 · UI ② */
