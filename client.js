@@ -10784,6 +10784,8 @@ window.__ModuleLoader__.load({
       const drawerOpen = store.docDrawer === true
       const [flash, setFlash] = React.useState('')
       const [openGroup, setOpenGroup] = React.useState('')
+      /* 0.139：刚点下去、还在等写盘的那个任务项（块序号；没有就是 -1）。按下去那一刻方框就变淡，写完再变成 ✓ / ☐。 */
+      const [taskBusyAt, setTaskBusyAt] = React.useState(-1)
       /* 同一个标题的多份合并成一组，展开才看到历史版。 */
       const groups = React.useMemo(() => {
         const map = new Map()
@@ -11561,7 +11563,9 @@ window.__ModuleLoader__.load({
       /** 段落右上角的批注标记：有几条、什么状态；点它打开对应线程。 */
       /* 0.139：点任务项的方框。逻辑都在组件外面的 taskToggleRun 里，这里只把「面板上正画着的那份」递过去。 */
       const toggleTask = (index) => {
-        void taskToggleRun({ sessionId, doc, index, viewing: viewing !== null, editing })
+        setTaskBusyAt(index)
+        const done = () => setTaskBusyAt(-1)
+        taskToggleRun({ sessionId, doc, index, viewing: viewing !== null, editing }).then(done, done)
       }
       const kidsOf = (block, index, children) => {
         const inBlock = placedMarks.filter(entry => entry.blockIndex === index)
@@ -11947,6 +11951,7 @@ window.__ModuleLoader__.load({
             className: 'dsha-task-box',
             'data-dsha-task': String(index),
             'data-state': block.task,
+            'data-busy': taskBusyAt === index && readOnly !== true ? '1' : undefined,
             'aria-pressed': block.task === 'done' ? 'true' : 'false',
             'aria-label': block.task === 'done' ? '已完成，点一下改回未完成' : '未完成，点一下记为完成',
             title: block.task === 'done' ? '已完成 · 点一下改回未完成' : '点一下记为完成',
