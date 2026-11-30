@@ -194,6 +194,9 @@ window.__ModuleLoader__.load({
 .dsha-doc-li[data-task-box]::before{content:none}
 .dsha-task-box{display:inline-block;box-sizing:border-box;width:1.25em;height:1.25em;margin:0 .35em 0 0;padding:0;border:0;border-radius:4px;background:transparent;
   font:inherit;line-height:1.25em;text-align:center;vertical-align:baseline;cursor:pointer;user-select:none;-webkit-user-select:none;text-decoration:none;color:var(--dsw-alias-label-secondary)}
+.dsha-task-box{position:relative}
+/* 可点的范围比看得见的方框四周各大 6px：方框只有一个字那么大，稍微点偏也算数。 */
+.dsha-task-box::after{content:"";position:absolute;inset:-6px}
 .dsha-task-box::before{content:"☐"}
 .dsha-task-box[data-state="done"]{color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,var(--dsw-alias-label-primary))}
 .dsha-task-box[data-state="done"]::before{content:"✓"}
@@ -1738,6 +1741,13 @@ window.__ModuleLoader__.load({
         mix('\u0000')
         mix(String(block === null || block === undefined ? '' : block.text))
         mix('\u0001')
+        /* 0.139：列表项的完成态 / 层级 / 编号也算进指纹。以前只看 kind + text：`- [ ]` 变 `- [x]`（字没变）被当成「没变化」，
+           putDoc 直接返回、面板不换——点方框勾上了画面不动，AI 用工具把一项改成完成面板也不跟。没有这三个字段的块，指纹和以前一样。 */
+        if (block !== null && block !== undefined) {
+          if (block.task !== undefined && block.task !== null) mix('t:' + String(block.task) + '\u0002')
+          if (typeof block.depth === 'number') mix('d:' + String(block.depth) + '\u0002')
+          if (typeof block.num === 'number') mix('n:' + String(block.num) + '\u0002')
+        }
       }
       const appends = Array.isArray(doc.appends) ? doc.appends : []
       for (const part of appends) mix(String(part === null || part === undefined ? '' : part.src))
@@ -10149,9 +10159,12 @@ window.__ModuleLoader__.load({
       const { sessionId, doc, index } = ctx
       const { parse, post, putDoc, commit, libEntryOf, libOf, libCommit, docForSession, pickOf } = deps === undefined || deps === null ? TASK_DEPS : deps
       const refuse = (kind, reason) => {
+        try { logLine('勾选 没勾 [' + sessionTail(sessionId) + '] ' + kind + (reason === undefined ? '' : ' ' + String(reason))) } catch (error) { /* 忽略 */ }
         commit({ reanchorHint: taskToggleHint(kind, reason) })
         return kind
       }
+      /* 每次点击都留一行：真机上「点了没反应」时，靠它分清是没点中按钮，还是点中了但没勾成。 */
+      try { logLine('勾选 点击 [' + sessionTail(sessionId) + '] 块=' + String(index)) } catch (error) { /* 忽略 */ }
       if (ctx.viewing === true || pickOf(sessionId) !== '') return refuse('history')
       if (ctx.editing === true) return refuse('editing')
       const current = docForSession(sessionId)
@@ -10175,19 +10188,20 @@ window.__ModuleLoader__.load({
       }
       const verdict = docWriteVerdict(sent.status, sent.data)
       if (verdict.kind !== 'ok') {
-        try { logLine('勾选没写成 [' + sessionTail(sessionId) + '] ' + verdict.kind + ' ' + String(verdict.reason)) } catch (error) { /* 忽略 */ }
         return refuse(verdict.kind === 'stale' ? 'stale' : 'fail', verdict.reason)
       }
       /* 等写盘的这一会儿，面板上的文档被换掉了（文件刷新 / 换了一份）：文件已经按「我看到的那份 + 这一勾」写好了，
          面板就不由这里改了——它是文件键的话下一拍文件刷新会读到；不然提示一声。 */
       const mtime = sent.data !== null && typeof sent.data.mtime === 'number' && sent.data.mtime > 0 ? sent.data.mtime : 0
+      try { logLine('勾选 写成 [' + sessionTail(sessionId) + '] 第 ' + String(plan.line) + ' 行 → ' + plan.to) } catch (error) { /* 忽略 */ }
+      if (sameNow(docForSession(sessionId)) !== true) {
+        /* 这里不记「我写成功的版本戳」：面板上那份没拿到这次的新原文，记了它下次写盘就会被当成「跟得上磁盘」，把这一勾盖回去。 */
+        commit({ reanchorHint: '已经勾上并存进文件；面板这会儿换了内容，稍后会显示最新的' })
+        return 'ok'
+      }
       if (mtime > 0) {
         if (runtime.docWrote === undefined) runtime.docWrote = {}
         runtime.docWrote[stampKey] = mtime
-      }
-      if (sameNow(docForSession(sessionId)) !== true) {
-        commit({ reanchorHint: '已经勾上并存进文件；面板这会儿换了内容，稍后会显示最新的' })
-        return 'ok'
       }
       const key = typeof doc.key === 'string' ? doc.key : ''
       const fileBacked = key.indexOf('file:') === 0
