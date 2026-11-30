@@ -13,7 +13,7 @@
 | --- | --- |
 | 版本 | **0.139.3，已提交，等 DSH 会话真机验收后发布**（勾不上的提示放进文档面板；清单里点本会话的另一份 md 文件 = 真的打开）。上一个发布的是 **0.139.2**（`v0.139.2` → 5140cc8）；0.139.0 是可点清单（计划 `docs/PLAN-0.139-checklist.md`）。替用户定的事：`docs/DECISIONS-0.138.md` D1–D42、`docs/DECISIONS-0.139.md` D43–D55，都等用户核对。 |
 | HEAD | 以 `git log -1` 为准 |
-| 断言 | **1108/1108** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
+| 断言 | **1113/1113** 全绿（`D:\DSH工作区\短期\.lab\test-payload.cjs`；`DSHA_CLIENT` / `DSHA_HOST` 可指向暂存副本；宿主源码另存为 `hostBody`，可换一个假的 fs 再实例化） |
 | 语法检查 | `node --check client.js` / `index.js` 均 0 |
 | 备份 | `D:\DSH工作区\短期\annotate.backup-<版本>-*`（改前先建新的） |
 

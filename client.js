@@ -204,6 +204,9 @@ window.__ModuleLoader__.load({
 .dsha-task-box:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,transparent)}
 .dsha-task-box:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:1px}
 .dsha-task-box[data-busy="1"]{opacity:.45;cursor:progress}
+/* 0.139.3：只读视图里的方框——看得出来不能点（变淡、禁止光标、不给悬停底色）。还是按钮、还能点：点了会在面板上说明为什么不能勾。 */
+.dsha-task-box[data-readonly="1"]{opacity:.45;cursor:not-allowed}
+.dsha-task-box[data-readonly="1"]:hover{background:transparent}
 .dsha-doc-li[data-task="done"]{color:var(--dsw-alias-label-secondary);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--dsw-alias-label-secondary) 70%,transparent)}
 /* 0.139.2：每个列表项本来就有 20px 的左边距（.dsha-doc-body li）。这里以前写的是 18px × 层数——它是**替换**那 20px，不是加上去：
    第 1 层子项成了 18px，比顶层的 20px 还靠左 2px，嵌套根本看不出来。现在是 20px + 每层 1.5em。 */
@@ -12024,9 +12027,10 @@ window.__ModuleLoader__.load({
             'data-dsha-task': String(index),
             'data-state': block.task,
             'data-busy': taskBusyAt === index && readOnly !== true ? '1' : undefined,
+            'data-readonly': readOnly === true ? '1' : undefined,
             'aria-pressed': block.task === 'done' ? 'true' : 'false',
             'aria-label': block.task === 'done' ? '已完成，点一下改回未完成' : '未完成，点一下记为完成',
-            title: block.task === 'done' ? '已完成 · 点一下改回未完成' : '点一下记为完成',
+            title: readOnly === true ? '只读视图里不能勾：先点上面的「回到最新」' : (block.task === 'done' ? '已完成 · 点一下改回未完成' : '点一下记为完成'),
             onMouseDown: (event) => { event.preventDefault(); event.stopPropagation() },
             onMouseUp: (event) => { event.stopPropagation() },
             onClick: (event) => { event.preventDefault(); event.stopPropagation(); toggleTask(index) },
@@ -12148,6 +12152,8 @@ window.__ModuleLoader__.load({
                         /* 0.115：正看着 txt/csv 时点「最新」那份 md，要把文件视图放下，由库兜底显示最新 md。 */
                         const leaveFile = isFileDoc(state.doc) ? { doc: null } : {}
                         const snapshot = viewPatch(sessionId, { key: newest.key, text: newest.text, title: group.title, sid: sessionId })
+                        /* 0.139.3：清单里每点一下留一行——面板是怎么进只读视图的，以前日志里看不出来。 */
+                        try { logLine('清单 点开 [' + sessionTail(sessionId) + '] ' + String(newest.key) + ' → ' + (navRowAction(newest.key, currentKey) === 'current' ? '就是当前这份' : (state.docEditing !== true && navRowFile(newest.key, sessionId) !== '' ? '打开文件' : '只读显示'))) } catch (error) { /* 忽略 */ }
                         const openFile = navRowAction(newest.key, currentKey) === 'current' || state.docEditing === true ? '' : navRowFile(newest.key, sessionId)
                         if (navRowAction(newest.key, currentKey) === 'current') {
                           commit({ ...viewPatch(sessionId, null), ...leaveFile }, true)
@@ -12189,6 +12195,7 @@ window.__ModuleLoader__.load({
                         onClick: () => {
                           /* 选历史版时把正文一起快照下来：轮询重导、库条目被替换都不会把它弹走。
                              以前只记 key，下一拍库里对不上就自动回最新，表现是「闪一下又跳回来」。 */
+                          try { logLine('清单 点开 [' + sessionTail(sessionId) + '] ' + String(entry.key) + ' → 只读显示（历史版本）') } catch (error) { /* 忽略 */ }
                           commit(viewPatch(sessionId, { key: entry.key, text: entry.text, title: group.title, sid: sessionId }), true)
                           setNavOpen(false)
                         },
@@ -12594,8 +12601,9 @@ window.__ModuleLoader__.load({
             }, editing ? '完成' : '编辑')
             : h('button', {
               type: 'button',
-              className: 'dsha-mini',
-              onClick: () => commit(viewPatch(sessionId, null), true),
+              /* 0.139.3：刚在只读视图里点过方框被拒（面板上正挂着那句提示）→ 把这颗按钮点亮，告诉用户出口在这儿。 */
+              className: store.docNotice === taskToggleHint('history') ? 'dsha-mini dsha-mini-on' : 'dsha-mini',
+              onClick: () => commit({ ...viewPatch(sessionId, null), ...(store.docNotice === taskToggleHint('history') ? { docNotice: '' } : {}) }, true),
             }, '回到最新'),
           viewing === null && editing
             ? h('span', { className: 'dsha-hint' }, '点进段落改字，失焦即保存')
